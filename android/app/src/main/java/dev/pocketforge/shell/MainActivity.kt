@@ -5,6 +5,7 @@ import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -12,6 +13,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.SafeBrowsingResponse
@@ -31,22 +33,36 @@ import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import kotlin.math.abs
 
 class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var progress: ProgressBar
     private lateinit var errorText: TextView
+    private lateinit var swipeRefresh: SwipeRefreshLayout
+    private lateinit var prefs: SharedPreferences
     private var uploadCallback: ValueCallback<Array<Uri>>? = null
     private val fileChooserRequestCode = 1001
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var downLeft = 0
+    private var downTop = 0
+    private var buttonMoved = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.WHITE
         window.navigationBarColor = Color.WHITE
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        prefs = getSharedPreferences("pocketforge", Context.MODE_PRIVATE)
 
         val root = FrameLayout(this)
         webView = WebView(this)
+        swipeRefresh = SwipeRefreshLayout(this).apply {
+            setOnRefreshListener { webView.reload() }
+        }
+        swipeRefresh.addView(webView, android.view.ViewGroup.LayoutParams(-1, -1))
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         errorText = TextView(this).apply {
             text = "网页暂时无法打开，请检查网络后重试"
@@ -55,7 +71,7 @@ class MainActivity : Activity() {
             setPadding(32, 32, 32, 32)
             visibility = View.GONE
         }
-        root.addView(webView, FrameLayout.LayoutParams(-1, -1))
+        root.addView(swipeRefresh, FrameLayout.LayoutParams(-1, -1))
         root.addView(progress, FrameLayout.LayoutParams(-1, 8))
         root.addView(errorText, FrameLayout.LayoutParams(-1, -2))
         val downloadsButton = Button(this).apply {
@@ -65,8 +81,60 @@ class MainActivity : Activity() {
             }
         }
         val buttonParams = FrameLayout.LayoutParams(-2, -2).apply {
-            gravity = Gravity.BOTTOM or Gravity.END
-            setMargins(0, 0, 24, 24)
+            if (prefs.contains("dl_btn_x") && prefs.contains("dl_btn_y")) {
+                gravity = Gravity.TOP or Gravity.START
+                leftMargin = prefs.getInt("dl_btn_x", 0)
+                topMargin = prefs.getInt("dl_btn_y", 0)
+            } else {
+                gravity = Gravity.BOTTOM or Gravity.END
+                setMargins(0, 0, 24, 24)
+            }
+        }
+        downloadsButton.setOnTouchListener { v, event ->
+            val params = v.layoutParams as FrameLayout.LayoutParams
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (params.gravity != (Gravity.TOP or Gravity.START)) {
+                        params.gravity = Gravity.TOP or Gravity.START
+                        params.leftMargin = v.x.toInt()
+                        params.topMargin = v.y.toInt()
+                        v.layoutParams = params
+                    }
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    downLeft = params.leftMargin
+                    downTop = params.topMargin
+                    buttonMoved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (abs(dx) > 12 || abs(dy) > 12) buttonMoved = true
+                    if (buttonMoved) {
+                        params.gravity = Gravity.TOP or Gravity.START
+                        val maxX = (root.width - v.width).coerceAtLeast(0)
+                        val maxY = (root.height - v.height).coerceAtLeast(0)
+                        params.leftMargin = (downLeft + dx.toInt()).coerceIn(0, maxX)
+                        params.topMargin = (downTop + dy.toInt()).coerceIn(0, maxY)
+                        v.layoutParams = params
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (buttonMoved) {
+                        prefs.edit()
+                            .putInt("dl_btn_x", params.leftMargin)
+                            .putInt("dl_btn_y", params.topMargin)
+                            .apply()
+                    } else {
+                        v.performClick()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> true
+                else -> false
+            }
         }
         root.addView(downloadsButton, buttonParams)
         setContentView(root)
@@ -100,12 +168,14 @@ class MainActivity : Activity() {
 
             override fun onPageFinished(view: WebView, url: String) {
                 progress.visibility = View.GONE
+                swipeRefresh.isRefreshing = false
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) {
                     progress.visibility = View.GONE
                     errorText.visibility = View.VISIBLE
+                    swipeRefresh.isRefreshing = false
                 }
             }
 
@@ -170,14 +240,14 @@ class MainActivity : Activity() {
                 request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
                 val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                 dm.enqueue(request)
-                Toast.makeText(this, "已开始下载，点右下角“下载列表”查看", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "已开始下载，点“下载列表”查看", Toast.LENGTH_LONG).show()
             } catch (_: Exception) {
                 Toast.makeText(this, "下载失败", Toast.LENGTH_SHORT).show()
             }
         }
 
-        if (savedInstanceState != null) webView.restoreState(savedInstanceState)
-        else webView.loadUrl(GeneratedConfig.START_URL)
+        // 每次启动都重新加载首页：重启自动刷新，不恢复旧页面
+        webView.loadUrl(GeneratedConfig.START_URL)
     }
 
     private fun openExternal(uri: Uri) {
@@ -237,6 +307,7 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 }
+
 class DownloadsActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var adapter: ArrayAdapter<String>
