@@ -18,6 +18,13 @@ class InputValidationTests(unittest.TestCase):
     def test_empty_name_rejected(self):
         with self.assertRaises(ValueError):
             validate("https://example.com", " ", "com.example.app", "1.0")
+    def test_icon_url_valid(self):
+        validate("https://example.com", "App", "com.example.app", "1.0",
+                 "https://example.com/icon.png")
+    def test_icon_url_http_rejected(self):
+        with self.assertRaises(ValueError):
+            validate("https://example.com", "App", "com.example.app", "1.0",
+                     "http://example.com/icon.png")
 
 if __name__ == "__main__":
     unittest.main()
