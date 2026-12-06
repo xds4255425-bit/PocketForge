@@ -237,3 +237,99 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 }
+class DownloadsActivity : Activity() {
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var adapter: ArrayAdapter<String>
+    private val ids = mutableListOf<Long>()
+    private val refreshTask = object : Runnable {
+        override fun run() {
+            loadDownloads()
+            handler.postDelayed(this, 1000)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val header = TextView(this).apply {
+            text = "下载列表"
+            textSize = 18f
+            setPadding(32, 32, 32, 16)
+        }
+        val listView = ListView(this)
+        adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf<String>())
+        listView.adapter = adapter
+        listView.setOnItemClickListener { _, _, position, _ ->
+            if (position >= 0 && position < ids.size) openDownload(ids[position])
+        }
+        root.addView(header)
+        root.addView(listView, LinearLayout.LayoutParams(-1, -1))
+        setContentView(root)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        handler.post(refreshTask)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        handler.removeCallbacks(refreshTask)
+    }
+
+    private fun loadDownloads() {
+        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val cursor = dm.query(DownloadManager.Query()) ?: return
+        val rows = mutableListOf<String>()
+        val newIds = mutableListOf<Long>()
+        val idCol = cursor.getColumnIndex(DownloadManager.COLUMN_ID)
+        val titleCol = cursor.getColumnIndex(DownloadManager.COLUMN_TITLE)
+        val statusCol = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
+        val totalCol = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+        val doneCol = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+        while (cursor.moveToNext()) {
+            val id = cursor.getLong(idCol)
+            val name = cursor.getString(titleCol) ?: "未命名文件"
+            val status = cursor.getInt(statusCol)
+            val total = cursor.getLong(totalCol)
+            val done = cursor.getLong(doneCol)
+            val state = when (status) {
+                DownloadManager.STATUS_SUCCESSFUL -> "已完成，点此打开"
+                DownloadManager.STATUS_FAILED -> "下载失败"
+                DownloadManager.STATUS_PAUSED -> "已暂停"
+                DownloadManager.STATUS_PENDING -> "等待中"
+                else -> if (total > 0) "下载中 ${done * 100 / total}%" else "下载中"
+            }
+            newIds.add(id)
+            rows.add("$name\n$state")
+        }
+        cursor.close()
+        newIds.reverse()
+        rows.reverse()
+        ids.clear()
+        ids.addAll(newIds)
+        adapter.clear()
+        if (rows.isEmpty()) adapter.add("暂无下载") else adapter.addAll(rows)
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun openDownload(id: Long) {
+        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val uri = dm.getUriForDownloadedFile(id)
+        if (uri == null) {
+            Toast.makeText(this, "文件不存在或未下载完成", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val mime = dm.getMimeTypeForDownloadedFile(id) ?: "*/*"
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "无法打开此文件", Toast.LENGTH_SHORT).show()
+        }
+    }
+}
