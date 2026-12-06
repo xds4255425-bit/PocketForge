@@ -20,6 +20,11 @@ on:
         required: true
         default: "1.0.0"
         type: string
+      icon_url:
+        description: "App icon image URL (optional PNG/JPG, leave empty to use website favicon)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -47,12 +52,20 @@ jobs:
             --url "${{ inputs.website_url }}" \
             --app-name "${{ inputs.app_name }}" \
             --application-id "${{ inputs.application_id }}" \
-            --version-name "${{ inputs.version_name }}"
+            --version-name "${{ inputs.version_name }}" \
+            --icon-url "${{ inputs.icon_url }}"
           python scripts/generate_config.py \
             --url "${{ inputs.website_url }}" \
             --app-name "${{ inputs.app_name }}" \
             --application-id "${{ inputs.application_id }}" \
             --version-name "${{ inputs.version_name }}"
+
+      - name: Prepare app icon
+        run: |
+          pip install --quiet Pillow
+          python scripts/prepare_icon.py \
+            --url "${{ inputs.website_url }}" \
+            --icon-url "${{ inputs.icon_url }}"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
