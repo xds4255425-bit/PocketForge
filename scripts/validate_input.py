@@ -1,7 +1,16 @@
 import argparse, re, sys
 from urllib.parse import urlsplit
 
-def validate(url: str, app_name: str, application_id: str, version_name: str):
+def validate_icon_url(icon_url: str):
+    if not icon_url.strip():
+        return
+    p = urlsplit(icon_url.strip())
+    if p.scheme != "https" or not p.hostname or p.username or p.password:
+        raise ValueError("icon_url 必须是无账号密码的 HTTPS 图片网址")
+    if any(c in icon_url for c in ('"', "'", "\\", "\n", "\r", " ")):
+        raise ValueError("icon_url 包含不允许的字符")
+
+def validate(url: str, app_name: str, application_id: str, version_name: str, icon_url: str = ""):
     p = urlsplit(url.strip())
     if p.scheme != "https" or not p.hostname or p.username or p.password:
         raise ValueError("website_url 必须是无账号密码的 HTTPS 网址")
@@ -16,6 +25,7 @@ def validate(url: str, app_name: str, application_id: str, version_name: str):
         raise ValueError("application_id 格式错误，例如 com.example.portal")
     if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._+-]{0,31}", version_name):
         raise ValueError("version_name 格式错误")
+    validate_icon_url(icon_url)
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
@@ -23,9 +33,10 @@ if __name__ == "__main__":
     ap.add_argument("--app-name", required=True)
     ap.add_argument("--application-id", required=True)
     ap.add_argument("--version-name", default="1.0.0")
+    ap.add_argument("--icon-url", default="")
     args = ap.parse_args()
     try:
-        validate(args.url, args.app_name, args.application_id, args.version_name)
+        validate(args.url, args.app_name, args.application_id, args.version_name, args.icon_url)
     except ValueError as exc:
         print(f"输入无效：{exc}", file=sys.stderr)
         sys.exit(2)
