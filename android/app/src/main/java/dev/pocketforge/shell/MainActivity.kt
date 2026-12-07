@@ -33,7 +33,11 @@ import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.drawerlayout.widget.DrawerLayout
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.math.abs
 
 class MainActivity : Activity() {
@@ -42,6 +46,9 @@ class MainActivity : Activity() {
     private lateinit var errorText: TextView
     private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var prefs: SharedPreferences
+    private lateinit var drawerLayout: DrawerLayout
+    private lateinit var sidebarAdapter: ArrayAdapter<String>
+    private val sidebarUrls = mutableListOf<String>()
     private var uploadCallback: ValueCallback<Array<Uri>>? = null
     private val fileChooserRequestCode = 1001
     private var downRawX = 0f
@@ -57,7 +64,8 @@ class MainActivity : Activity() {
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
         prefs = getSharedPreferences("pocketforge", Context.MODE_PRIVATE)
 
-        val root = FrameLayout(this)
+        drawerLayout = DrawerLayout(this)
+        val contentRoot = FrameLayout(this)
         webView = WebView(this)
         swipeRefresh = SwipeRefreshLayout(this).apply {
             setOnRefreshListener { webView.reload() }
@@ -71,9 +79,18 @@ class MainActivity : Activity() {
             setPadding(32, 32, 32, 32)
             visibility = View.GONE
         }
-        root.addView(swipeRefresh, FrameLayout.LayoutParams(-1, -1))
-        root.addView(progress, FrameLayout.LayoutParams(-1, 8))
-        root.addView(errorText, FrameLayout.LayoutParams(-1, -2))
+        contentRoot.addView(swipeRefresh, FrameLayout.LayoutParams(-1, -1))
+        contentRoot.addView(progress, FrameLayout.LayoutParams(-1, 8))
+        contentRoot.addView(errorText, FrameLayout.LayoutParams(-1, -2))
+        // 左上角菜单按钮：点开侧边栏，也可从屏幕左边缘向右滑打开
+        val menuButton = Button(this).apply {
+            text = "☰ 菜单"
+            setOnClickListener { drawerLayout.openDrawer(Gravity.START) }
+        }
+        contentRoot.addView(menuButton, FrameLayout.LayoutParams(-2, -2).apply {
+            gravity = Gravity.TOP or Gravity.START
+            setMargins(16, 16, 0, 0)
+        })
         val downloadsButton = Button(this).apply {
             text = "下载列表"
             setOnClickListener {
@@ -113,8 +130,8 @@ class MainActivity : Activity() {
                     if (abs(dx) > 12 || abs(dy) > 12) buttonMoved = true
                     if (buttonMoved) {
                         params.gravity = Gravity.TOP or Gravity.START
-                        val maxX = (root.width - v.width).coerceAtLeast(0)
-                        val maxY = (root.height - v.height).coerceAtLeast(0)
+                        val maxX = (contentRoot.width - v.width).coerceAtLeast(0)
+                        val maxY = (contentRoot.height - v.height).coerceAtLeast(0)
                         params.leftMargin = (downLeft + dx.toInt()).coerceIn(0, maxX)
                         params.topMargin = (downTop + dy.toInt()).coerceIn(0, maxY)
                         v.layoutParams = params
@@ -136,8 +153,34 @@ class MainActivity : Activity() {
                 else -> false
             }
         }
-        root.addView(downloadsButton, buttonParams)
-        setContentView(root)
+        contentRoot.addView(downloadsButton, buttonParams)
+
+        // 侧边栏：标题 + 跳转链接列表，内容来自总后台的远程配置
+        val sidebarList = ListView(this).apply {
+            setBackgroundColor(Color.WHITE)
+        }
+        val sidebarHeader = TextView(this).apply {
+            text = "菜单"
+            textSize = 18f
+            setPadding(32, 32, 32, 16)
+        }
+        sidebarList.addHeaderView(sidebarHeader)
+        sidebarAdapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf<String>())
+        sidebarList.adapter = sidebarAdapter
+        sidebarList.setOnItemClickListener { _, _, position, _ ->
+            val index = position - 1 // 减掉 header 占的一位
+            if (index >= 0 && index < sidebarUrls.size) {
+                webView.loadUrl(sidebarUrls[index])
+                drawerLayout.closeDrawer(Gravity.START)
+            }
+        }
+        val drawerWidth = (300 * resources.displayMetrics.density).toInt()
+        drawerLayout.addView(contentRoot, DrawerLayout.LayoutParams(-1, -1))
+        drawerLayout.addView(sidebarList, DrawerLayout.LayoutParams(drawerWidth, -1).apply {
+            gravity = Gravity.START
+        })
+        setContentView(drawerLayout)
+        applySidebar(listOf("首页" to GeneratedConfig.START_URL))
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -248,6 +291,55 @@ class MainActivity : Activity() {
 
         // 每次启动都重新加载首页：重启自动刷新，不恢复旧页面
         webView.loadUrl(GeneratedConfig.START_URL)
+        // 再去总后台拉远程配置：有更新就换目标网址和侧边栏，拉不到就保持默认
+        fetchRemoteConfig()
+    }
+
+    // 从总后台拉取配置：configs/<包名>.json，里面是目标网址和侧边栏链接
+    private fun fetchRemoteConfig() {
+        Thread {
+            var startUrl = GeneratedConfig.START_URL
+            var items: List<Pair<String, String>>? = null
+            try {
+                val conn = URL(GeneratedConfig.CONFIG_URL).openConnection() as HttpURLConnection
+                conn.connectTimeout = 5000
+                conn.readTimeout = 5000
+                if (conn.responseCode == HttpURLConnection.HTTP_OK) {
+                    val text = conn.inputStream.bufferedReader().readText()
+                    val json = JSONObject(text)
+                    val remoteStart = json.optString("startUrl", "")
+                    if (remoteStart.startsWith("https://")) startUrl = remoteStart
+                    val arr = json.optJSONArray("sidebar")
+                    if (arr != null) {
+                        val list = mutableListOf<Pair<String, String>>()
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val title = obj.optString("title", "")
+                            val url = obj.optString("url", "")
+                            if (title.isNotEmpty() && (url.startsWith("https://") || url.startsWith("http://"))) {
+                                list.add(title to url)
+                            }
+                        }
+                        if (list.isNotEmpty()) items = list
+                    }
+                }
+                conn.disconnect()
+            } catch (_: Exception) {
+                // 拉取失败：保持打包时的默认配置
+            }
+            runOnUiThread {
+                if (items != null) applySidebar(items)
+                if (startUrl != GeneratedConfig.START_URL) webView.loadUrl(startUrl)
+            }
+        }.start()
+    }
+
+    private fun applySidebar(items: List<Pair<String, String>>) {
+        sidebarUrls.clear()
+        sidebarUrls.addAll(items.map { it.second })
+        sidebarAdapter.clear()
+        sidebarAdapter.addAll(items.map { it.first })
+        sidebarAdapter.notifyDataSetChanged()
     }
 
     private fun openExternal(uri: Uri) {
@@ -293,7 +385,9 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Android")
     override fun onBackPressed() {
-        if (::webView.isInitialized && webView.canGoBack()) webView.goBack()
+        if (::drawerLayout.isInitialized && drawerLayout.isDrawerOpen(Gravity.START)) {
+            drawerLayout.closeDrawer(Gravity.START)
+        } else if (::webView.isInitialized && webView.canGoBack()) webView.goBack()
         else super.onBackPressed()
     }
 
