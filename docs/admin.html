@@ -22,7 +22,7 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 </head>
 <body>
 <h2>PocketForge 总后台</h2>
-<p><small>管已经做好的 APK：改目标网址、增减侧边栏，保存后 15 秒内自动生效，不用重新打包。换图标才需要重新打包。</small></p>
+<p><small>管已经做好的 APK：改目标网址、增减侧边栏，保存后 3 秒内自动生效，不用重新打包。换图标才需要重新打包。</small></p>
 <button id="builder_btn" class="secondary" type="button" onclick="location.href='builder.html'">📦 打包新应用（去打包页）</button>
 <p><small>总后台自带打包页：点上面这个按钮就能做新应用，建好后会自动出现在这里的应用列表里。</small></p>
 
@@ -46,7 +46,7 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 <input type="text" id="start_url" value="https://link3.cc/xds520">
 <label>联系售后跳转链接（单独设置，点“联系售后”就去这个地址，不用再靠侧边栏的 QQ售后群）</label>
 <input type="text" id="service_url" placeholder="https://…，例如 QQ 群链接、微信客服链接">
-<label>悬浮按钮颜色（4 个按钮竖着排的那一列，7 种深色，改完保存、15 秒内自动生效）</label>
+<label>悬浮按钮颜色（4 个按钮竖着排的那一列，7 种深色，改完保存、3 秒内自动生效）</label>
 <select id="dock_color">
   <option value="#333333">深灰</option>
   <option value="#111111">黑色</option>
@@ -59,7 +59,7 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 <label>侧边栏跳转窗口（点左上角 ☰ 菜单或从左边缘右滑打开）</label>
 <div id="sidebar_list"></div>
 <button id="add_row_btn" class="secondary" type="button">＋ 加一个窗口</button>
-<button id="save_btn">保存配置（15 秒内自动更新）</button>
+<button id="save_btn">保存配置（3 秒内自动更新）</button>
 
 <h3>换图标并重新打包</h3>
 <p><small>装好的应用图标改不了，只能重新打包。传新图、点重新打包，构建成功后下载新 APK，现在可以直接覆盖安装旧应用，不用卸载。</small></p>
@@ -185,7 +185,7 @@ async function selectApp(id) {
       $("sidebar_list").innerHTML = "";
       cfg.sidebar.forEach(s => addRow(s.title || "", s.url || ""));
     }
-    status.textContent = "已切换到 " + currentAppName + "（" + id + "）。改完点“保存配置”，不用重启，15 秒内自动更新。";
+    status.textContent = "已切换到 " + currentAppName + "（" + id + "）。改完点“保存配置”，不用重启，3 秒内自动更新。";
   } catch (e) {
     status.textContent = "失败：" + e.message;
   }
@@ -204,7 +204,7 @@ $("load_btn").onclick = async () => {
       $("sidebar_list").innerHTML = "";
       cfg.sidebar.forEach(s => addRow(s.title || "", s.url || ""));
     }
-    status.textContent = "已读取当前配置。改完点“保存配置”，不用重启，15 秒内自动更新。";
+    status.textContent = "已读取当前配置。改完点“保存配置”，不用重启，3 秒内自动更新。";
   } catch (e) {
     status.textContent = "失败：" + e.message;
   }
@@ -233,7 +233,7 @@ $("save_btn").onclick = async () => {
     let sha = undefined;
     try { const cur = await gh(path + "?ref=main", token); sha = cur.sha; } catch (e) { /* 文件不存在就新建 */ }
     await gh(path, token, "PUT", { message: "总后台更新配置 " + currentAppId, content: content, sha: sha, branch: "main" });
-    status.textContent = "已保存！应用那边 15 秒内自动更新，不用重启；如果应用在后台，切回来就更新。";
+    status.textContent = "已保存！应用那边 3 秒内自动更新，不用重启；如果应用在后台，切回来就更新。";
   } catch (e) {
     status.textContent = "失败：" + e.message;
   }
