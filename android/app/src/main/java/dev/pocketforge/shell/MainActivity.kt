@@ -55,6 +55,15 @@ class MainActivity : Activity() {
     // 悬浮按钮组的颜色，单独从远程配置 dockColor 读取，总后台 7 种深色里选
     private var dockColorHex: String = "#333333"
     private val dockButtons = mutableListOf<Button>()
+    // 总后台改完要及时更新：应用在前台时每 15 秒重新拉一次配置，
+    // 颜色、侧边栏、售后链接变了就马上换，不用重启、不用切出去再回来
+    private val configPollHandler = Handler(Looper.getMainLooper())
+    private val configPollRunnable = object : Runnable {
+        override fun run() {
+            fetchRemoteConfig(reloadStart = false)
+            configPollHandler.postDelayed(this, 15000)
+        }
+    }
     private var uploadCallback: ValueCallback<Array<Uri>>? = null
     private val fileChooserRequestCode = 1001
     private var downRawX = 0f
@@ -418,6 +427,7 @@ class MainActivity : Activity() {
     // 回到应用也重新拉一次配置：在总后台改了颜色、侧边栏后，
     // 不用杀掉应用重开，切回来就生效。第一次 onResume 紧跟 onCreate，
     // 那次已经拉过了，跳过，避免刚启动就拉两次。
+    // 之后每 15 秒轮询一次：在总后台改完，应用开着也能在 15 秒内自动更新。
     private var resumedOnce = false
     override fun onResume() {
         super.onResume()
@@ -425,6 +435,13 @@ class MainActivity : Activity() {
             fetchRemoteConfig(reloadStart = false)
         }
         resumedOnce = true
+        configPollHandler.removeCallbacks(configPollRunnable)
+        configPollHandler.postDelayed(configPollRunnable, 15000)
+    }
+
+    override fun onPause() {
+        configPollHandler.removeCallbacks(configPollRunnable)
+        super.onPause()
     }
 
     // 给 4 个悬浮按钮换颜色：深色底 + 白字，颜色错了就保持原样
