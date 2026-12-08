@@ -131,15 +131,18 @@ class MainActivity : Activity() {
                 setMargins(0, 0, 24, 24)
             }
         }
-        dock.setOnTouchListener { v, event ->
-            val params = v.layoutParams as FrameLayout.LayoutParams
+        // 整体拖动：手指按在哪个按钮上，触摸都会先到那个按钮，按钮会把事件吃掉、
+        // 光给整行加监听拖不动。所以把同一个拖动监听同时挂到整行和 4 个按钮上，
+        // 按下超过 12px 就是拖动整行，没动就是点按那个按钮。
+        val dockDragListener = View.OnTouchListener { touchedView, event ->
+            val params = dock.layoutParams as FrameLayout.LayoutParams
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     if (params.gravity != (Gravity.TOP or Gravity.START)) {
                         params.gravity = Gravity.TOP or Gravity.START
-                        params.leftMargin = v.x.toInt()
-                        params.topMargin = v.y.toInt()
-                        v.layoutParams = params
+                        params.leftMargin = dock.x.toInt()
+                        params.topMargin = dock.y.toInt()
+                        dock.layoutParams = params
                     }
                     downRawX = event.rawX
                     downRawY = event.rawY
@@ -154,11 +157,11 @@ class MainActivity : Activity() {
                     if (abs(dx) > 12 || abs(dy) > 12) buttonMoved = true
                     if (buttonMoved) {
                         params.gravity = Gravity.TOP or Gravity.START
-                        val maxX = (contentRoot.width - v.width).coerceAtLeast(0)
-                        val maxY = (contentRoot.height - v.height).coerceAtLeast(0)
+                        val maxX = (contentRoot.width - dock.width).coerceAtLeast(0)
+                        val maxY = (contentRoot.height - dock.height).coerceAtLeast(0)
                         params.leftMargin = (downLeft + dx.toInt()).coerceIn(0, maxX)
                         params.topMargin = (downTop + dy.toInt()).coerceIn(0, maxY)
-                        v.layoutParams = params
+                        dock.layoutParams = params
                     }
                     true
                 }
@@ -168,10 +171,13 @@ class MainActivity : Activity() {
                             .putInt("dl_btn_x", params.leftMargin)
                             .putInt("dl_btn_y", params.topMargin)
                             .apply()
-                    } else if (v is LinearLayout) {
-                        // 没拖动就是点按：找到被点的那个按钮，触发它
-                        for (i in 0 until v.childCount) {
-                            val child = v.getChildAt(i)
+                    } else if (touchedView is Button) {
+                        // 没拖动就是点按：触发被按的那个按钮
+                        touchedView.performClick()
+                    } else if (touchedView is LinearLayout) {
+                        // 按在整行空白处：找到被点的那个按钮，触发它
+                        for (i in 0 until touchedView.childCount) {
+                            val child = touchedView.getChildAt(i)
                             if (event.x >= child.x && event.x < child.x + child.width &&
                                 event.y >= child.y && event.y < child.y + child.height
                             ) {
@@ -186,6 +192,11 @@ class MainActivity : Activity() {
                 else -> false
             }
         }
+        dock.setOnTouchListener(dockDragListener)
+        menuButton.setOnTouchListener(dockDragListener)
+        refreshButton.setOnTouchListener(dockDragListener)
+        downloadsButton.setOnTouchListener(dockDragListener)
+        serviceButton.setOnTouchListener(dockDragListener)
         contentRoot.addView(dock, buttonParams)
 
         // 侧边栏：标题 + 跳转链接列表，内容来自总后台的远程配置
