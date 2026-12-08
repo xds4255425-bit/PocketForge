@@ -49,6 +49,9 @@ class MainActivity : Activity() {
     private lateinit var drawerLayout: DrawerLayout
     private lateinit var sidebarAdapter: ArrayAdapter<String>
     private val sidebarUrls = mutableListOf<String>()
+    private val sidebarTitles = mutableListOf<String>()
+    // 联系售后的默认链接（QQ 售后群），总后台没配好时用这个
+    private val serviceFallbackUrl = "https://qun.qq.com/universal-share/share?ac=1&authKey=dmzzxWSbm%2Bu%2FoGHJin%2FxqHhJgz296d%2BLCSyJjVaj3o9H7VcXLirx4Etre%2FP28ww7&busi_data=eyJncm91cENvZGUiOiI1NzAzOTg0MjkiLCJ0b2tlbiI6Ik00enEzQmx2bHNxYXZrWUhDanRsNWFLUFFUZzF3L1d6Q3FOZzZLY0lPcTdETG5DS0hTL2JBMVpKTTJYVGx2OXAiLCJ1aW4iOiIzNDEyNTA2NjAifQ%3D%3D&data=cuw6p4mH3HQCrV4hPIvllzK2GIMRiQzRNylsWmKGv7YNVxpgpWj5ioTmT0Qxrr89mAmSNCDZlnj7hgl7CHNXnA&svctype=4&tempid=h5_group_info"
     private var uploadCallback: ValueCallback<Array<Uri>>? = null
     private val fileChooserRequestCode = 1001
     private var downRawX = 0f
@@ -69,6 +72,8 @@ class MainActivity : Activity() {
         webView = WebView(this)
         swipeRefresh = SwipeRefreshLayout(this).apply {
             setOnRefreshListener { webView.reload() }
+            // 只在网页真正滑到顶时才允许下拉刷新，避免手势被抢
+            setOnChildScrollUpCallback { _, _ -> webView.scrollY > 0 }
         }
         swipeRefresh.addView(webView, android.view.ViewGroup.LayoutParams(-1, -1))
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
@@ -82,21 +87,47 @@ class MainActivity : Activity() {
         contentRoot.addView(swipeRefresh, FrameLayout.LayoutParams(-1, -1))
         contentRoot.addView(progress, FrameLayout.LayoutParams(-1, 8))
         contentRoot.addView(errorText, FrameLayout.LayoutParams(-1, -2))
-        // 左上角菜单按钮：点开侧边栏，也可从屏幕左边缘向右滑打开
+        // 悬浮按钮组：菜单、刷新、下载列表、联系售后并排，可整体拖动
+        // 侧边栏也可从屏幕左边缘向右滑打开
+        val dock = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
         val menuButton = Button(this).apply {
             text = "☰ 菜单"
+            textSize = 13f
+            minWidth = 0
             setOnClickListener { drawerLayout.openDrawer(Gravity.START) }
         }
-        contentRoot.addView(menuButton, FrameLayout.LayoutParams(-2, -2).apply {
-            gravity = Gravity.TOP or Gravity.START
-            setMargins(16, 16, 0, 0)
-        })
+        val refreshButton = Button(this).apply {
+            text = "↻ 刷新"
+            textSize = 13f
+            minWidth = 0
+            setOnClickListener { webView.reload() }
+        }
         val downloadsButton = Button(this).apply {
             text = "下载列表"
+            textSize = 13f
+            minWidth = 0
             setOnClickListener {
                 startActivity(Intent(this@MainActivity, DownloadsActivity::class.java))
             }
         }
+        val serviceButton = Button(this).apply {
+            text = "联系售后"
+            textSize = 13f
+            minWidth = 0
+            setOnClickListener {
+                // 打开 QQ 售后群（与侧边栏“QQ售后群”同一个链接），等聊天后台定下来再改成应用内聊天
+                val index = sidebarTitles.indexOf("QQ售后群")
+                val url = if (index >= 0) sidebarUrls[index] else serviceFallbackUrl
+                webView.loadUrl(url)
+                drawerLayout.closeDrawer(Gravity.START)
+            }
+        }
+        dock.addView(menuButton)
+        dock.addView(refreshButton)
+        dock.addView(downloadsButton)
+        dock.addView(serviceButton)
         val buttonParams = FrameLayout.LayoutParams(-2, -2).apply {
             if (prefs.contains("dl_btn_x") && prefs.contains("dl_btn_y")) {
                 gravity = Gravity.TOP or Gravity.START
@@ -107,7 +138,7 @@ class MainActivity : Activity() {
                 setMargins(0, 0, 24, 24)
             }
         }
-        downloadsButton.setOnTouchListener { v, event ->
+        dock.setOnTouchListener { v, event ->
             val params = v.layoutParams as FrameLayout.LayoutParams
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
@@ -144,8 +175,17 @@ class MainActivity : Activity() {
                             .putInt("dl_btn_x", params.leftMargin)
                             .putInt("dl_btn_y", params.topMargin)
                             .apply()
-                    } else {
-                        v.performClick()
+                    } else if (v is LinearLayout) {
+                        // 没拖动就是点按：找到被点的那个按钮，触发它
+                        for (i in 0 until v.childCount) {
+                            val child = v.getChildAt(i)
+                            if (event.x >= child.x && event.x < child.x + child.width &&
+                                event.y >= child.y && event.y < child.y + child.height
+                            ) {
+                                child.performClick()
+                                break
+                            }
+                        }
                     }
                     true
                 }
@@ -153,7 +193,7 @@ class MainActivity : Activity() {
                 else -> false
             }
         }
-        contentRoot.addView(downloadsButton, buttonParams)
+        contentRoot.addView(dock, buttonParams)
 
         // 侧边栏：标题 + 跳转链接列表，内容来自总后台的远程配置
         val sidebarList = ListView(this).apply {
@@ -340,6 +380,8 @@ class MainActivity : Activity() {
     private fun applySidebar(items: List<Pair<String, String>>) {
         sidebarUrls.clear()
         sidebarUrls.addAll(items.map { it.second })
+        sidebarTitles.clear()
+        sidebarTitles.addAll(items.map { it.first })
         sidebarAdapter.clear()
         sidebarAdapter.addAll(items.map { it.first })
         sidebarAdapter.notifyDataSetChanged()
