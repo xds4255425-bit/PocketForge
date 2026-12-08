@@ -350,7 +350,9 @@ class MainActivity : Activity() {
     }
 
     // 从总后台拉取配置：configs/<包名>.json，里面是目标网址和侧边栏链接
-    private fun fetchRemoteConfig() {
+    // reloadStart=true 只在刚启动时用：目标网址变了才重新加载页面；
+    // 回到应用时用 false：只换颜色、侧边栏和售后链接，不打断正在看的页面
+    private fun fetchRemoteConfig(reloadStart: Boolean = true) {
         Thread {
             var startUrl = GeneratedConfig.START_URL
             var items: List<Pair<String, String>>? = null
@@ -408,9 +410,21 @@ class MainActivity : Activity() {
                     dockColorHex = remoteDockColor
                     applyDockColor(dockColorHex)
                 }
-                if (startUrl != GeneratedConfig.START_URL) webView.loadUrl(startUrl)
+                if (reloadStart && startUrl != GeneratedConfig.START_URL) webView.loadUrl(startUrl)
             }
         }.start()
+    }
+
+    // 回到应用也重新拉一次配置：在总后台改了颜色、侧边栏后，
+    // 不用杀掉应用重开，切回来就生效。第一次 onResume 紧跟 onCreate，
+    // 那次已经拉过了，跳过，避免刚启动就拉两次。
+    private var resumedOnce = false
+    override fun onResume() {
+        super.onResume()
+        if (resumedOnce) {
+            fetchRemoteConfig(reloadStart = false)
+        }
+        resumedOnce = true
     }
 
     // 给 4 个悬浮按钮换颜色：深色底 + 白字，颜色错了就保持原样
