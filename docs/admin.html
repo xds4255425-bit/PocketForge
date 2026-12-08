@@ -17,6 +17,7 @@ button.secondary{background:#eee;border:1px solid #ccc}
 small{color:#555}
 h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 #preview{max-width:120px;max-height:120px;display:none;margin-top:8px}
+#app_list button{margin-top:8px}
 </style>
 </head>
 <body>
@@ -32,8 +33,13 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 <label><input type="checkbox" id="remember_token" checked> 记住令牌（存在本机浏览器）</label>
 <button id="load_btn" class="secondary" type="button">读取当前配置</button>
 
-<h3>应用：小盗圣官网</h3>
-<p><small>包名 com.xds · 配置文件 configs/com.xds.json · 应用每次启动都会去网上拉这份配置。</small></p>
+<h3>应用列表</h3>
+<p><small>点下面这个按钮，会列出已经做好的所有应用，点一个就能管它。做新应用去打包页，建好后会自动出现在这里。</small></p>
+<button id="list_btn" class="secondary" type="button">读取应用列表</button>
+<div id="app_list"></div>
+
+<h3 id="app_title">应用：小盗圣官网</h3>
+<p><small id="app_sub">包名 com.xds · 配置文件 configs/com.xds.json · 应用每次启动都会去网上拉这份配置。</small></p>
 <label>目标网址（打开应用先去的页面，必须 https 开头）</label>
 <input type="text" id="start_url" value="https://link3.cc/xds520">
 <label>侧边栏跳转窗口（点左上角 ☰ 菜单或从左边缘右滑打开）</label>
@@ -55,8 +61,8 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 <p><small>做新应用去 <a href="builder.html">打包页</a>；看构建进度去 <a href="https://github.com/xds4255425-bit/PocketForge/actions">Actions 页</a>。</small></p>
 <script>
 const $ = id => document.getElementById(id);
-const APP_ID = "com.xds";
-const APP_NAME = "小盗圣官网";
+let currentAppId = "com.xds";
+let currentAppName = "小盗圣官网";
 const saved = JSON.parse(localStorage.getItem("pocketforge_builder") || "{}");
 for (const k of ["owner","repo"]) { if (saved[k]) $(k).value = saved[k]; }
 if (saved.token) $("token").value = saved.token;
@@ -109,13 +115,59 @@ async function gh(path, token, method, body) {
 function b64(str) {
   return btoa(unescape(encodeURIComponent(str)));
 }
+$("list_btn").onclick = async () => {
+  const status = $("status");
+  try {
+    const token = $("token").value.trim();
+    if (!token) throw new Error("请先粘贴 GitHub 令牌 PAT。");
+    status.textContent = "正在读取应用列表…";
+    const items = await gh("/repos/" + $("owner").value.trim() + "/" + $("repo").value.trim() + "/contents/configs?ref=main", token);
+    const apps = items.filter(i => i.type === "file" && i.name.endsWith(".json")).map(i => i.name.slice(0, -5));
+    if (!apps.length) throw new Error("configs/ 里还没有应用配置文件。");
+    const box = $("app_list");
+    box.innerHTML = "";
+    apps.forEach(id => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "secondary";
+      b.textContent = (id === currentAppId ? "● " : "") + id;
+      b.onclick = () => selectApp(id);
+      box.appendChild(b);
+    });
+    status.textContent = "已列出 " + apps.length + " 个应用，点一个开始管它。";
+  } catch (e) {
+    status.textContent = "失败：" + e.message;
+  }
+};
+async function selectApp(id) {
+  const status = $("status");
+  try {
+    status.textContent = "正在读取 " + id + " 的配置…";
+    const res = await fetch("https://raw.githubusercontent.com/" + $("owner").value.trim() + "/" + $("repo").value.trim() + "/main/configs/" + id + ".json");
+    if (!res.ok) throw new Error("读不到配置文件（" + res.status + "）。");
+    const cfg = await res.json();
+    currentAppId = id;
+    currentAppName = cfg.appName || id;
+    $("app_title").textContent = "应用：" + currentAppName;
+    $("app_sub").textContent = "包名 " + id + " · 配置文件 configs/" + id + ".json · 应用每次启动都会去网上拉这份配置。";
+    if (cfg.startUrl) $("start_url").value = cfg.startUrl;
+    if (Array.isArray(cfg.sidebar) && cfg.sidebar.length) {
+      $("sidebar_list").innerHTML = "";
+      cfg.sidebar.forEach(s => addRow(s.title || "", s.url || ""));
+    }
+    status.textContent = "已切换到 " + currentAppName + "（" + id + "）。改完点“保存配置”，再重启应用。";
+  } catch (e) {
+    status.textContent = "失败：" + e.message;
+  }
+}
 $("load_btn").onclick = async () => {
   const status = $("status");
   try {
     status.textContent = "正在读取当前配置…";
-    const res = await fetch("https://raw.githubusercontent.com/" + $("owner").value.trim() + "/" + $("repo").value.trim() + "/main/configs/" + APP_ID + ".json");
+    const res = await fetch("https://raw.githubusercontent.com/" + $("owner").value.trim() + "/" + $("repo").value.trim() + "/main/configs/" + currentAppId + ".json");
     if (!res.ok) throw new Error("读不到配置文件（" + res.status + "），可能还没建好。");
     const cfg = await res.json();
+    if (cfg.appName) currentAppName = cfg.appName;
     if (cfg.startUrl) $("start_url").value = cfg.startUrl;
     if (Array.isArray(cfg.sidebar) && cfg.sidebar.length) {
       $("sidebar_list").innerHTML = "";
@@ -141,13 +193,13 @@ $("save_btn").onclick = async () => {
       if (!/^https:\/\//.test(s.url)) throw new Error("窗口“" + s.title + "”的地址必须是 https 开头。");
     }
     saveTokenMaybe();
-    const cfg = { appName: APP_NAME, startUrl: startUrl, sidebar: sidebar };
+    const cfg = { appName: currentAppName, startUrl: startUrl, sidebar: sidebar };
     const content = b64(JSON.stringify(cfg, null, 2) + "\n");
-    const path = "/repos/" + $("owner").value.trim() + "/" + $("repo").value.trim() + "/contents/configs/" + APP_ID + ".json";
+    const path = "/repos/" + $("owner").value.trim() + "/" + $("repo").value.trim() + "/contents/configs/" + currentAppId + ".json";
     status.textContent = "正在保存配置…";
     let sha = undefined;
     try { const cur = await gh(path + "?ref=main", token); sha = cur.sha; } catch (e) { /* 文件不存在就新建 */ }
-    await gh(path, token, "PUT", { message: "总后台更新配置 " + APP_ID, content: content, sha: sha, branch: "main" });
+    await gh(path, token, "PUT", { message: "总后台更新配置 " + currentAppId, content: content, sha: sha, branch: "main" });
     status.textContent = "已保存！重启应用就生效。\n如果重启后还是旧的，等几分钟再重启一次（网上那份配置要一点时间更新）。";
   } catch (e) {
     status.textContent = "失败：" + e.message;
@@ -172,7 +224,7 @@ function readFileBase64(file) {
 $("rebuild_btn").onclick = async () => {
   const status = $("status");
   try {
-    const v = { owner: $("owner").value.trim(), repo: $("repo").value.trim(), website_url: $("start_url").value.trim(), app_name: APP_NAME, application_id: APP_ID, version_name: $("version_name").value.trim(), icon_url: "" };
+    const v = { owner: $("owner").value.trim(), repo: $("repo").value.trim(), website_url: $("start_url").value.trim(), app_name: currentAppName, application_id: currentAppId, version_name: $("version_name").value.trim(), icon_url: "" };
     const token = $("token").value.trim();
     if (!token) throw new Error("请先粘贴 GitHub 令牌 PAT。");
     if (!/^https:\/\//.test(v.website_url)) throw new Error("目标网址必须是 https 开头。");
