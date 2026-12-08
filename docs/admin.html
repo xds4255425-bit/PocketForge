@@ -157,7 +157,7 @@ async function selectApp(id) {
   const status = $("status");
   try {
     status.textContent = "正在读取 " + id + " 的配置…";
-    const res = await fetch("https://raw.githubusercontent.com/" + $("owner").value.trim() + "/" + $("repo").value.trim() + "/main/configs/" + id + ".json");
+    const res = await fetch("https://raw.githubusercontent.com/" + $("owner").value.trim() + "/" + $("repo").value.trim() + "/main/configs/" + id + ".json?t=" + Date.now());
     if (!res.ok) throw new Error("读不到配置文件（" + res.status + "）。");
     const cfg = await res.json();
     currentAppId = id;
@@ -181,7 +181,7 @@ $("load_btn").onclick = async () => {
   const status = $("status");
   try {
     status.textContent = "正在读取当前配置…";
-    const res = await fetch("https://raw.githubusercontent.com/" + $("owner").value.trim() + "/" + $("repo").value.trim() + "/main/configs/" + currentAppId + ".json");
+    const res = await fetch("https://raw.githubusercontent.com/" + $("owner").value.trim() + "/" + $("repo").value.trim() + "/main/configs/" + currentAppId + ".json?t=" + Date.now());
     if (!res.ok) throw new Error("读不到配置文件（" + res.status + "），可能还没建好。");
     const cfg = await res.json();
     if (cfg.appName) currentAppName = cfg.appName;
@@ -222,7 +222,7 @@ $("save_btn").onclick = async () => {
     let sha = undefined;
     try { const cur = await gh(path + "?ref=main", token); sha = cur.sha; } catch (e) { /* 文件不存在就新建 */ }
     await gh(path, token, "PUT", { message: "总后台更新配置 " + currentAppId, content: content, sha: sha, branch: "main" });
-    status.textContent = "已保存！重启应用就生效。\n如果重启后还是旧的，等几分钟再重启一次（网上那份配置要一点时间更新）。";
+    status.textContent = "已保存！应用那边 15 秒内自动更新，不用重启；如果应用在后台，切回来就更新。";
   } catch (e) {
     status.textContent = "失败：" + e.message;
   }
