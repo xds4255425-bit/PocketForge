@@ -52,6 +52,8 @@ class MainActivity : Activity() {
     private val sidebarTitles = mutableListOf<String>()
     // 联系售后的默认链接（QQ 售后群），总后台没配好时用这个
     private val serviceFallbackUrl = "https://qun.qq.com/universal-share/share?ac=1&authKey=dmzzxWSbm%2Bu%2FoGHJin%2FxqHhJgz296d%2BLCSyJjVaj3o9H7VcXLirx4Etre%2FP28ww7&busi_data=eyJncm91cENvZGUiOiI1NzAzOTg0MjkiLCJ0b2tlbiI6Ik00enEzQmx2bHNxYXZrWUhDanRsNWFLUFFUZzF3L1d6Q3FOZzZLY0lPcTdETG5DS0hTL2JBMVpKTTJYVGx2OXAiLCJ1aW4iOiIzNDEyNTA2NjAifQ%3D%3D&data=cuw6p4mH3HQCrV4hPIvllzK2GIMRiQzRNylsWmKGv7YNVxpgpWj5ioTmT0Qxrr89mAmSNCDZlnj7hgl7CHNXnA&svctype=4&tempid=h5_group_info"
+    // 联系售后的跳转链接，单独从远程配置 serviceUrl 读取，不再依赖侧边栏的“QQ售后群”
+    private var serviceUrl: String = serviceFallbackUrl
     private var uploadCallback: ValueCallback<Array<Uri>>? = null
     private val fileChooserRequestCode = 1001
     private var downRawX = 0f
@@ -117,10 +119,8 @@ class MainActivity : Activity() {
             textSize = 13f
             minWidth = 0
             setOnClickListener {
-                // 打开 QQ 售后群（与侧边栏“QQ售后群”同一个链接），等聊天后台定下来再改成应用内聊天
-                val index = sidebarTitles.indexOf("QQ售后群")
-                val url = if (index >= 0) sidebarUrls[index] else serviceFallbackUrl
-                webView.loadUrl(url)
+                // 打开总后台单独设置的联系售后链接，改完保存、重启应用就生效
+                webView.loadUrl(serviceUrl)
                 drawerLayout.closeDrawer(Gravity.START)
             }
         }
@@ -340,6 +340,7 @@ class MainActivity : Activity() {
         Thread {
             var startUrl = GeneratedConfig.START_URL
             var items: List<Pair<String, String>>? = null
+            var remoteService: String? = null
             try {
                 // 配置地址加时间戳，绕过网上 5 分钟的文件缓存，每次都拿最新配置
                 val configUrl = GeneratedConfig.CONFIG_URL + "?t=" + System.currentTimeMillis()
@@ -352,6 +353,11 @@ class MainActivity : Activity() {
                     val json = JSONObject(text)
                     val remoteStart = json.optString("startUrl", "")
                     if (remoteStart.startsWith("https://")) startUrl = remoteStart
+                    // 联系售后单独的跳转链接 serviceUrl，优先用它
+                    val remoteServiceRaw = json.optString("serviceUrl", "")
+                    if (remoteServiceRaw.startsWith("https://") || remoteServiceRaw.startsWith("http://")) {
+                        remoteService = remoteServiceRaw
+                    }
                     val arr = json.optJSONArray("sidebar")
                     if (arr != null) {
                         val list = mutableListOf<Pair<String, String>>()
@@ -365,6 +371,11 @@ class MainActivity : Activity() {
                         }
                         if (list.isNotEmpty()) items = list
                     }
+                    // 老配置没有 serviceUrl 时，兼容用侧边栏“QQ售后群”的链接
+                    if (remoteService == null && items != null) {
+                        val idx = items.indexOfFirst { it.first == "QQ售后群" }
+                        if (idx >= 0) remoteService = items[idx].second
+                    }
                 }
                 conn.disconnect()
             } catch (_: Exception) {
@@ -372,6 +383,7 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 if (items != null) applySidebar(items)
+                if (remoteService != null) serviceUrl = remoteService
                 if (startUrl != GeneratedConfig.START_URL) webView.loadUrl(startUrl)
             }
         }.start()
