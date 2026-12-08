@@ -42,6 +42,8 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 <p><small id="app_sub">包名 com.xds · 配置文件 configs/com.xds.json · 应用每次启动都会去网上拉这份配置。</small></p>
 <label>目标网址（打开应用先去的页面，必须 https 开头）</label>
 <input type="text" id="start_url" value="https://link3.cc/xds520">
+<label>联系售后跳转链接（单独设置，点“联系售后”就去这个地址，不用再靠侧边栏的 QQ售后群）</label>
+<input type="text" id="service_url" placeholder="https://…，例如 QQ 群链接、微信客服链接">
 <label>侧边栏跳转窗口（点左上角 ☰ 菜单或从左边缘右滑打开）</label>
 <div id="sidebar_list"></div>
 <button id="add_row_btn" class="secondary" type="button">＋ 加一个窗口</button>
@@ -151,6 +153,8 @@ async function selectApp(id) {
     $("app_title").textContent = "应用：" + currentAppName;
     $("app_sub").textContent = "包名 " + id + " · 配置文件 configs/" + id + ".json · 应用每次启动都会去网上拉这份配置。";
     if (cfg.startUrl) $("start_url").value = cfg.startUrl;
+    if (cfg.serviceUrl) $("service_url").value = cfg.serviceUrl;
+    else if (Array.isArray(cfg.sidebar)) { const q = cfg.sidebar.find(s => s.title === "QQ售后群"); if (q && q.url) $("service_url").value = q.url; }
     if (Array.isArray(cfg.sidebar) && cfg.sidebar.length) {
       $("sidebar_list").innerHTML = "";
       cfg.sidebar.forEach(s => addRow(s.title || "", s.url || ""));
@@ -169,6 +173,8 @@ $("load_btn").onclick = async () => {
     const cfg = await res.json();
     if (cfg.appName) currentAppName = cfg.appName;
     if (cfg.startUrl) $("start_url").value = cfg.startUrl;
+    if (cfg.serviceUrl) $("service_url").value = cfg.serviceUrl;
+    else if (Array.isArray(cfg.sidebar)) { const q = cfg.sidebar.find(s => s.title === "QQ售后群"); if (q && q.url) $("service_url").value = q.url; }
     if (Array.isArray(cfg.sidebar) && cfg.sidebar.length) {
       $("sidebar_list").innerHTML = "";
       cfg.sidebar.forEach(s => addRow(s.title || "", s.url || ""));
@@ -186,6 +192,8 @@ $("save_btn").onclick = async () => {
     if (!token) throw new Error("请先粘贴 GitHub 令牌 PAT。");
     const startUrl = $("start_url").value.trim();
     if (!/^https:\/\//.test(startUrl)) throw new Error("目标网址必须是 https 开头。");
+    const serviceUrl = $("service_url").value.trim();
+    if (serviceUrl && !/^https?:\/\//.test(serviceUrl)) throw new Error("联系售后链接必须是 http 或 https 开头。");
     const sidebar = readSidebar();
     if (!sidebar.length) throw new Error("侧边栏至少留一个窗口。");
     for (const s of sidebar) {
@@ -193,7 +201,7 @@ $("save_btn").onclick = async () => {
       if (!/^https:\/\//.test(s.url)) throw new Error("窗口“" + s.title + "”的地址必须是 https 开头。");
     }
     saveTokenMaybe();
-    const cfg = { appName: currentAppName, startUrl: startUrl, sidebar: sidebar };
+    const cfg = { appName: currentAppName, startUrl: startUrl, serviceUrl: serviceUrl, sidebar: sidebar };
     const content = b64(JSON.stringify(cfg, null, 2) + "\n");
     const path = "/repos/" + $("owner").value.trim() + "/" + $("repo").value.trim() + "/contents/configs/" + currentAppId + ".json";
     status.textContent = "正在保存配置…";
