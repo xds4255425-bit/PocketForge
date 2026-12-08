@@ -358,6 +358,9 @@ class MainActivity : Activity() {
         fetchRemoteConfig()
     }
 
+    // 上次拿到配置时的 ETag：下次带上它，没改就返回 304，不占接口次数
+    private var lastConfigETag: String? = null
+
     // 从总后台拉取配置：configs/<包名>.json，里面是目标网址和侧边栏链接
     // reloadStart=true 只在刚启动时用：目标网址变了才重新加载页面；
     // 回到应用时用 false：只换颜色、侧边栏和售后链接，不打断正在看的页面
@@ -367,50 +370,86 @@ class MainActivity : Activity() {
             var items: List<Pair<String, String>>? = null
             var remoteService: String? = null
             var remoteDockColor: String? = null
+            var json: JSONObject? = null
+            var unchanged = false
+            // 先走 GitHub 接口拿配置：保存后立刻就能拿到最新内容，不会被网上 5 分钟的文件缓存拖住。
+            // 带上次的 ETag，没改动就返回 304（不占接口次数），改了才返回新内容。
             try {
-                // 配置地址加时间戳，绕过网上 5 分钟的文件缓存，每次都拿最新配置
-                val configUrl = GeneratedConfig.CONFIG_URL + "?t=" + System.currentTimeMillis()
-                val conn = URL(configUrl).openConnection() as HttpURLConnection
-                conn.setRequestProperty("Cache-Control", "no-cache")
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                if (conn.responseCode == HttpURLConnection.HTTP_OK) {
-                    val text = conn.inputStream.bufferedReader().readText()
-                    val json = JSONObject(text)
-                    val remoteStart = json.optString("startUrl", "")
-                    if (remoteStart.startsWith("https://")) startUrl = remoteStart
-                    // 联系售后单独的跳转链接 serviceUrl，优先用它
-                    val remoteServiceRaw = json.optString("serviceUrl", "")
-                    if (remoteServiceRaw.startsWith("https://") || remoteServiceRaw.startsWith("http://")) {
-                        remoteService = remoteServiceRaw
-                    }
-                    // 悬浮按钮组的颜色 dockColor，总后台 7 种深色里选，必须是 #RRGGBB
-                    val remoteDockRaw = json.optString("dockColor", "")
-                    if (remoteDockRaw.matches(Regex("^#[0-9A-Fa-f]{6}$"))) {
-                        remoteDockColor = remoteDockRaw
-                    }
-                    val arr = json.optJSONArray("sidebar")
-                    if (arr != null) {
-                        val list = mutableListOf<Pair<String, String>>()
-                        for (i in 0 until arr.length()) {
-                            val obj = arr.optJSONObject(i) ?: continue
-                            val title = obj.optString("title", "")
-                            val url = obj.optString("url", "")
-                            if (title.isNotEmpty() && (url.startsWith("https://") || url.startsWith("http://"))) {
-                                list.add(title to url)
-                            }
+                val parts = GeneratedConfig.CONFIG_URL
+                    .removePrefix("https://raw.githubusercontent.com/").split("/")
+                if (parts.size >= 4) {
+                    val apiUrl = "https://api.github.com/repos/" + parts[0] + "/" + parts[1] +
+                        "/contents/" + parts.drop(3).joinToString("/")
+                    val apiConn = URL(apiUrl).openConnection() as HttpURLConnection
+                    apiConn.setRequestProperty("User-Agent", "PocketForge")
+                    apiConn.setRequestProperty("Accept", "application/vnd.github+json")
+                    lastConfigETag?.let { apiConn.setRequestProperty("If-None-Match", it) }
+                    apiConn.connectTimeout = 5000
+                    apiConn.readTimeout = 5000
+                    if (apiConn.responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                        unchanged = true
+                    } else if (apiConn.responseCode == HttpURLConnection.HTTP_OK) {
+                        val apiJson = JSONObject(apiConn.inputStream.bufferedReader().readText())
+                        val b64 = apiJson.optString("content", "").replace(Regex("\\s"), "")
+                        if (b64.isNotEmpty()) {
+                            val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                            json = JSONObject(String(bytes, Charsets.UTF_8))
+                            apiConn.getHeaderField("ETag")?.let { lastConfigETag = it }
                         }
-                        if (list.isNotEmpty()) items = list
                     }
-                    // 老配置没有 serviceUrl 时，兼容用侧边栏“QQ售后群”的链接
-                    if (remoteService == null && items != null) {
-                        val idx = items.indexOfFirst { it.first == "QQ售后群" }
-                        if (idx >= 0) remoteService = items[idx].second
+                    apiConn.disconnect()
+                }
+            } catch (_: Exception) {
+                // 接口拿不到就走下面的文件地址兜底
+            }
+            // 接口没拿到、也没说“没改动”，再走原来的文件地址兜底
+            if (json == null && !unchanged) {
+                try {
+                    // 配置地址加时间戳，绕过网上 5 分钟的文件缓存，每次都拿最新配置
+                    val configUrl = GeneratedConfig.CONFIG_URL + "?t=" + System.currentTimeMillis()
+                    val conn = URL(configUrl).openConnection() as HttpURLConnection
+                    conn.setRequestProperty("Cache-Control", "no-cache")
+                    conn.connectTimeout = 5000
+                    conn.readTimeout = 5000
+                    if (conn.responseCode == HttpURLConnection.HTTP_OK) {
+                        json = JSONObject(conn.inputStream.bufferedReader().readText())
+                    }
+                    conn.disconnect()
+                } catch (_: Exception) {
+                    // 拉取失败：保持打包时的默认配置
+                }
+            }
+            if (unchanged || json == null) return@Thread
+            val cfg = json
+            val remoteStart = cfg.optString("startUrl", "")
+            if (remoteStart.startsWith("https://")) startUrl = remoteStart
+            // 联系售后单独的跳转链接 serviceUrl，优先用它
+            val remoteServiceRaw = cfg.optString("serviceUrl", "")
+            if (remoteServiceRaw.startsWith("https://") || remoteServiceRaw.startsWith("http://")) {
+                remoteService = remoteServiceRaw
+            }
+            // 悬浮按钮组的颜色 dockColor，总后台 7 种深色里选，必须是 #RRGGBB
+            val remoteDockRaw = cfg.optString("dockColor", "")
+            if (remoteDockRaw.matches(Regex("^#[0-9A-Fa-f]{6}$"))) {
+                remoteDockColor = remoteDockRaw
+            }
+            val arr = cfg.optJSONArray("sidebar")
+            if (arr != null) {
+                val list = mutableListOf<Pair<String, String>>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val title = obj.optString("title", "")
+                    val url = obj.optString("url", "")
+                    if (title.isNotEmpty() && (url.startsWith("https://") || url.startsWith("http://"))) {
+                        list.add(title to url)
                     }
                 }
-                conn.disconnect()
-            } catch (_: Exception) {
-                // 拉取失败：保持打包时的默认配置
+                if (list.isNotEmpty()) items = list
+            }
+            // 老配置没有 serviceUrl 时，兼容用侧边栏“QQ售后群”的链接
+            if (remoteService == null && items != null) {
+                val idx = items.indexOfFirst { it.first == "QQ售后群" }
+                if (idx >= 0) remoteService = items[idx].second
             }
             runOnUiThread {
                 if (items != null) applySidebar(items)
