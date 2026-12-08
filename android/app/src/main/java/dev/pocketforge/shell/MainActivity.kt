@@ -37,6 +37,7 @@ import androidx.drawerlayout.widget.DrawerLayout
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.jvm.Volatile
 import kotlin.math.abs
 
 class MainActivity : Activity() {
@@ -55,13 +56,17 @@ class MainActivity : Activity() {
     // 悬浮按钮组的颜色，单独从远程配置 dockColor 读取，总后台 7 种深色里选
     private var dockColorHex: String = "#333333"
     private val dockButtons = mutableListOf<Button>()
-    // 总后台改完要及时更新：应用在前台时每 15 秒重新拉一次配置，
-    // 颜色、侧边栏、售后链接变了就马上换，不用重启、不用切出去再回来
+    // 总后台改完要实时更新：应用在前台时每 3 秒重新拉一次配置，
+    // 颜色、侧边栏、售后链接变了就马上换，不用重启、不用切出去再回来。
+    // 没改动时接口返回 304，不占接口次数，所以 3 秒一拉也没问题；
+    // 上一次还没拉完就跳过这一轮，避免请求堆起来。
+    @Volatile
+    private var fetchingConfig = false
     private val configPollHandler = Handler(Looper.getMainLooper())
     private val configPollRunnable = object : Runnable {
         override fun run() {
             fetchRemoteConfig(reloadStart = false)
-            configPollHandler.postDelayed(this, 15000)
+            configPollHandler.postDelayed(this, 3000)
         }
     }
     private var uploadCallback: ValueCallback<Array<Uri>>? = null
@@ -365,6 +370,9 @@ class MainActivity : Activity() {
     // reloadStart=true 只在刚启动时用：目标网址变了才重新加载页面；
     // 回到应用时用 false：只换颜色、侧边栏和售后链接，不打断正在看的页面
     private fun fetchRemoteConfig(reloadStart: Boolean = true) {
+        // 上一轮还没拉完就跳过，避免请求堆起来
+        if (fetchingConfig) return
+        fetchingConfig = true
         Thread {
             var startUrl = GeneratedConfig.START_URL
             var items: List<Pair<String, String>>? = null
@@ -419,7 +427,10 @@ class MainActivity : Activity() {
                     // 拉取失败：保持打包时的默认配置
                 }
             }
-            if (unchanged || json == null) return@Thread
+            if (unchanged || json == null) {
+                fetchingConfig = false
+                return@Thread
+            }
             val cfg = json
             val remoteStart = cfg.optString("startUrl", "")
             if (remoteStart.startsWith("https://")) startUrl = remoteStart
@@ -451,6 +462,7 @@ class MainActivity : Activity() {
                 val idx = items.indexOfFirst { it.first == "QQ售后群" }
                 if (idx >= 0) remoteService = items[idx].second
             }
+            fetchingConfig = false
             runOnUiThread {
                 if (items != null) applySidebar(items)
                 if (remoteService != null) serviceUrl = remoteService
@@ -466,7 +478,7 @@ class MainActivity : Activity() {
     // 回到应用也重新拉一次配置：在总后台改了颜色、侧边栏后，
     // 不用杀掉应用重开，切回来就生效。第一次 onResume 紧跟 onCreate，
     // 那次已经拉过了，跳过，避免刚启动就拉两次。
-    // 之后每 15 秒轮询一次：在总后台改完，应用开着也能在 15 秒内自动更新。
+    // 之后每 3 秒轮询一次：在总后台改完，应用开着 3 秒内就自动更新，接近实时。
     private var resumedOnce = false
     override fun onResume() {
         super.onResume()
@@ -475,7 +487,7 @@ class MainActivity : Activity() {
         }
         resumedOnce = true
         configPollHandler.removeCallbacks(configPollRunnable)
-        configPollHandler.postDelayed(configPollRunnable, 15000)
+        configPollHandler.postDelayed(configPollRunnable, 3000)
     }
 
     override fun onPause() {
