@@ -34,7 +34,6 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.drawerlayout.widget.DrawerLayout
-import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -44,7 +43,6 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var progress: ProgressBar
     private lateinit var errorText: TextView
-    private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var prefs: SharedPreferences
     private lateinit var drawerLayout: DrawerLayout
     private lateinit var sidebarAdapter: ArrayAdapter<String>
@@ -72,12 +70,7 @@ class MainActivity : Activity() {
         drawerLayout = DrawerLayout(this)
         val contentRoot = FrameLayout(this)
         webView = WebView(this)
-        swipeRefresh = SwipeRefreshLayout(this).apply {
-            setOnRefreshListener { webView.reload() }
-            // 只在网页真正滑到顶时才允许下拉刷新，避免手势被抢
-            setOnChildScrollUpCallback { _, _ -> webView.scrollY > 0 }
-        }
-        swipeRefresh.addView(webView, android.view.ViewGroup.LayoutParams(-1, -1))
+        // 不用下拉刷新，只用“↻ 刷新”按钮，避免下拉手势抢网页滚动
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         errorText = TextView(this).apply {
             text = "网页暂时无法打开，请检查网络后重试"
@@ -86,7 +79,7 @@ class MainActivity : Activity() {
             setPadding(32, 32, 32, 32)
             visibility = View.GONE
         }
-        contentRoot.addView(swipeRefresh, FrameLayout.LayoutParams(-1, -1))
+        contentRoot.addView(webView, FrameLayout.LayoutParams(-1, -1))
         contentRoot.addView(progress, FrameLayout.LayoutParams(-1, 8))
         contentRoot.addView(errorText, FrameLayout.LayoutParams(-1, -2))
         // 悬浮按钮组：菜单、刷新、下载列表、联系售后并排，可整体拖动
@@ -251,14 +244,12 @@ class MainActivity : Activity() {
 
             override fun onPageFinished(view: WebView, url: String) {
                 progress.visibility = View.GONE
-                swipeRefresh.isRefreshing = false
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) {
                     progress.visibility = View.GONE
                     errorText.visibility = View.VISIBLE
-                    swipeRefresh.isRefreshing = false
                 }
             }
 
