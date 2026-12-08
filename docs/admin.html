@@ -22,7 +22,7 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 </head>
 <body>
 <h2>PocketForge 总后台</h2>
-<p><small>管已经做好的 APK：改目标网址、增减侧边栏，保存后重启应用就自动生效，不用重新打包。换图标才需要重新打包。</small></p>
+<p><small>管已经做好的 APK：改目标网址、增减侧边栏，保存后 15 秒内自动生效，不用重新打包。换图标才需要重新打包。</small></p>
 <button id="builder_btn" class="secondary" type="button" onclick="location.href='builder.html'">📦 打包新应用（去打包页）</button>
 <p><small>总后台自带打包页：点上面这个按钮就能做新应用，建好后会自动出现在这里的应用列表里。</small></p>
 
@@ -46,7 +46,7 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 <input type="text" id="start_url" value="https://link3.cc/xds520">
 <label>联系售后跳转链接（单独设置，点“联系售后”就去这个地址，不用再靠侧边栏的 QQ售后群）</label>
 <input type="text" id="service_url" placeholder="https://…，例如 QQ 群链接、微信客服链接">
-<label>悬浮按钮颜色（4 个按钮竖着排的那一列，7 种深色，改完保存、重启应用生效）</label>
+<label>悬浮按钮颜色（4 个按钮竖着排的那一列，7 种深色，改完保存、15 秒内自动生效）</label>
 <select id="dock_color">
   <option value="#333333">深灰</option>
   <option value="#111111">黑色</option>
@@ -59,7 +59,7 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 <label>侧边栏跳转窗口（点左上角 ☰ 菜单或从左边缘右滑打开）</label>
 <div id="sidebar_list"></div>
 <button id="add_row_btn" class="secondary" type="button">＋ 加一个窗口</button>
-<button id="save_btn">保存配置（重启应用生效）</button>
+<button id="save_btn">保存配置（15 秒内自动更新）</button>
 
 <h3>换图标并重新打包</h3>
 <p><small>装好的应用图标改不了，只能重新打包。传新图、点重新打包，构建成功后下载新 APK，现在可以直接覆盖安装旧应用，不用卸载。</small></p>
@@ -153,13 +153,26 @@ $("list_btn").onclick = async () => {
     status.textContent = "失败：" + e.message;
   }
 };
+// 读配置：先走 GitHub 接口，保存后立刻就是最新的，不会被网上 5 分钟的文件缓存拖住；
+// 接口读不到再走原来的文件地址兜底。
+async function readConfig(id) {
+  const owner = $("owner").value.trim(), repo = $("repo").value.trim();
+  try {
+    const res = await fetch("https://api.github.com/repos/" + owner + "/" + repo + "/contents/configs/" + id + ".json", { headers: { "Accept": "application/vnd.github+json" } });
+    if (res.ok) {
+      const data = await res.json();
+      return JSON.parse(decodeURIComponent(escape(atob(data.content.replace(/\s/g, "")))));
+    }
+  } catch (e) { /* 接口读不到就走文件地址 */ }
+  const res2 = await fetch("https://raw.githubusercontent.com/" + owner + "/" + repo + "/main/configs/" + id + ".json?t=" + Date.now());
+  if (!res2.ok) throw new Error("读不到配置文件（" + res2.status + "）。");
+  return await res2.json();
+}
 async function selectApp(id) {
   const status = $("status");
   try {
     status.textContent = "正在读取 " + id + " 的配置…";
-    const res = await fetch("https://raw.githubusercontent.com/" + $("owner").value.trim() + "/" + $("repo").value.trim() + "/main/configs/" + id + ".json?t=" + Date.now());
-    if (!res.ok) throw new Error("读不到配置文件（" + res.status + "）。");
-    const cfg = await res.json();
+    const cfg = await readConfig(id);
     currentAppId = id;
     currentAppName = cfg.appName || id;
     $("app_title").textContent = "应用：" + currentAppName;
@@ -172,7 +185,7 @@ async function selectApp(id) {
       $("sidebar_list").innerHTML = "";
       cfg.sidebar.forEach(s => addRow(s.title || "", s.url || ""));
     }
-    status.textContent = "已切换到 " + currentAppName + "（" + id + "）。改完点“保存配置”，再重启应用。";
+    status.textContent = "已切换到 " + currentAppName + "（" + id + "）。改完点“保存配置”，不用重启，15 秒内自动更新。";
   } catch (e) {
     status.textContent = "失败：" + e.message;
   }
@@ -181,9 +194,7 @@ $("load_btn").onclick = async () => {
   const status = $("status");
   try {
     status.textContent = "正在读取当前配置…";
-    const res = await fetch("https://raw.githubusercontent.com/" + $("owner").value.trim() + "/" + $("repo").value.trim() + "/main/configs/" + currentAppId + ".json?t=" + Date.now());
-    if (!res.ok) throw new Error("读不到配置文件（" + res.status + "），可能还没建好。");
-    const cfg = await res.json();
+    const cfg = await readConfig(currentAppId);
     if (cfg.appName) currentAppName = cfg.appName;
     if (cfg.startUrl) $("start_url").value = cfg.startUrl;
     if (cfg.serviceUrl) $("service_url").value = cfg.serviceUrl;
@@ -193,7 +204,7 @@ $("load_btn").onclick = async () => {
       $("sidebar_list").innerHTML = "";
       cfg.sidebar.forEach(s => addRow(s.title || "", s.url || ""));
     }
-    status.textContent = "已读取当前配置。改完点“保存配置”，再重启应用。";
+    status.textContent = "已读取当前配置。改完点“保存配置”，不用重启，15 秒内自动更新。";
   } catch (e) {
     status.textContent = "失败：" + e.message;
   }
