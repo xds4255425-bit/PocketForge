@@ -301,7 +301,10 @@ class MainActivity : Activity() {
             var startUrl = GeneratedConfig.START_URL
             var items: List<Pair<String, String>>? = null
             try {
-                val conn = URL(GeneratedConfig.CONFIG_URL).openConnection() as HttpURLConnection
+                // 配置地址加时间戳，绕过网上 5 分钟的文件缓存，每次都拿最新配置
+                val configUrl = GeneratedConfig.CONFIG_URL + "?t=" + System.currentTimeMillis()
+                val conn = URL(configUrl).openConnection() as HttpURLConnection
+                conn.setRequestProperty("Cache-Control", "no-cache")
                 conn.connectTimeout = 5000
                 conn.readTimeout = 5000
                 if (conn.responseCode == HttpURLConnection.HTTP_OK) {
