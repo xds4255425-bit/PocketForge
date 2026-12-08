@@ -52,6 +52,9 @@ class MainActivity : Activity() {
     private val serviceFallbackUrl = "https://qun.qq.com/universal-share/share?ac=1&authKey=dmzzxWSbm%2Bu%2FoGHJin%2FxqHhJgz296d%2BLCSyJjVaj3o9H7VcXLirx4Etre%2FP28ww7&busi_data=eyJncm91cENvZGUiOiI1NzAzOTg0MjkiLCJ0b2tlbiI6Ik00enEzQmx2bHNxYXZrWUhDanRsNWFLUFFUZzF3L1d6Q3FOZzZLY0lPcTdETG5DS0hTL2JBMVpKTTJYVGx2OXAiLCJ1aW4iOiIzNDEyNTA2NjAifQ%3D%3D&data=cuw6p4mH3HQCrV4hPIvllzK2GIMRiQzRNylsWmKGv7YNVxpgpWj5ioTmT0Qxrr89mAmSNCDZlnj7hgl7CHNXnA&svctype=4&tempid=h5_group_info"
     // 联系售后的跳转链接，单独从远程配置 serviceUrl 读取，不再依赖侧边栏的“QQ售后群”
     private var serviceUrl: String = serviceFallbackUrl
+    // 悬浮按钮组的颜色，单独从远程配置 dockColor 读取，总后台 7 种深色里选
+    private var dockColorHex: String = "#333333"
+    private val dockButtons = mutableListOf<Button>()
     private var uploadCallback: ValueCallback<Array<Uri>>? = null
     private val fileChooserRequestCode = 1001
     private var downRawX = 0f
@@ -82,10 +85,10 @@ class MainActivity : Activity() {
         contentRoot.addView(webView, FrameLayout.LayoutParams(-1, -1))
         contentRoot.addView(progress, FrameLayout.LayoutParams(-1, 8))
         contentRoot.addView(errorText, FrameLayout.LayoutParams(-1, -2))
-        // 悬浮按钮组：菜单、刷新、下载列表、联系售后并排，可整体拖动
+        // 悬浮按钮组：菜单、刷新、下载列表、联系售后竖着排成一列，可整体拖动
         // 侧边栏也可从屏幕左边缘向右滑打开
         val dock = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = LinearLayout.VERTICAL
         }
         val menuButton = Button(this).apply {
             text = "☰ 菜单"
@@ -121,6 +124,15 @@ class MainActivity : Activity() {
         dock.addView(refreshButton)
         dock.addView(downloadsButton)
         dock.addView(serviceButton)
+        // 竖着排时 4 个按钮一样宽，都撑满整列
+        dockButtons.addAll(listOf(menuButton, refreshButton, downloadsButton, serviceButton))
+        dockButtons.forEach {
+            it.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        applyDockColor(dockColorHex)
         val buttonParams = FrameLayout.LayoutParams(-2, -2).apply {
             if (prefs.contains("dl_btn_x") && prefs.contains("dl_btn_y")) {
                 gravity = Gravity.TOP or Gravity.START
@@ -343,6 +355,7 @@ class MainActivity : Activity() {
             var startUrl = GeneratedConfig.START_URL
             var items: List<Pair<String, String>>? = null
             var remoteService: String? = null
+            var remoteDockColor: String? = null
             try {
                 // 配置地址加时间戳，绕过网上 5 分钟的文件缓存，每次都拿最新配置
                 val configUrl = GeneratedConfig.CONFIG_URL + "?t=" + System.currentTimeMillis()
@@ -359,6 +372,11 @@ class MainActivity : Activity() {
                     val remoteServiceRaw = json.optString("serviceUrl", "")
                     if (remoteServiceRaw.startsWith("https://") || remoteServiceRaw.startsWith("http://")) {
                         remoteService = remoteServiceRaw
+                    }
+                    // 悬浮按钮组的颜色 dockColor，总后台 7 种深色里选，必须是 #RRGGBB
+                    val remoteDockRaw = json.optString("dockColor", "")
+                    if (remoteDockRaw.matches(Regex("^#[0-9A-Fa-f]{6}$"))) {
+                        remoteDockColor = remoteDockRaw
                     }
                     val arr = json.optJSONArray("sidebar")
                     if (arr != null) {
@@ -386,9 +404,26 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (items != null) applySidebar(items)
                 if (remoteService != null) serviceUrl = remoteService
+                if (remoteDockColor != null) {
+                    dockColorHex = remoteDockColor
+                    applyDockColor(dockColorHex)
+                }
                 if (startUrl != GeneratedConfig.START_URL) webView.loadUrl(startUrl)
             }
         }.start()
+    }
+
+    // 给 4 个悬浮按钮换颜色：深色底 + 白字，颜色错了就保持原样
+    private fun applyDockColor(hex: String) {
+        try {
+            val color = Color.parseColor(hex)
+            dockButtons.forEach {
+                it.setBackgroundColor(color)
+                it.setTextColor(Color.WHITE)
+            }
+        } catch (_: Exception) {
+            // 颜色格式不对：保持现在的颜色
+        }
     }
 
     private fun applySidebar(items: List<Pair<String, String>>) {
