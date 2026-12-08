@@ -91,7 +91,7 @@ jobs:
 
       - name: Build debug APK
         working-directory: android
-        run: gradle --no-daemon -PAPP_ID="${{ inputs.application_id }}" -PVERSION_NAME="${{ inputs.version_name }}" assembleDebug
+        run: gradle --no-daemon -PAPP_ID="${{ inputs.application_id }}" -PVERSION_NAME="${{ inputs.version_name }}" -PVERSION_CODE="${{ github.run_number }}" assembleDebug
 
       - name: Rename APK
         env:
