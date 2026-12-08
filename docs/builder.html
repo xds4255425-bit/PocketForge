@@ -16,7 +16,7 @@ small{color:#555}
 </head>
 <body>
 <h2>PocketForge 打包表单</h2>
-<p><small>GitHub 自带的运行表单只能填文字、加不了上传框，所以用这个单独的打包页：选图标文件、点运行，就会先把图标传到仓库、再启动构建。不填图标就用网站图标。</small></p>
+<p><small>GitHub 自带的运行表单只能填文字、加不了上传框，所以用这个单独的打包页：选图标文件、点运行，就会先把图标传到仓库、再启动构建。不填图标就用网站图标。建好后会自动给这个应用建一份配置文件，以后在总后台里改网址、改侧边栏，重启应用就生效。</small></p>
 <label>GitHub 用户名</label>
 <input type="text" id="owner" value="xds4255425-bit">
 <label>仓库名</label>
@@ -41,7 +41,7 @@ small{color:#555}
 <button id="run_btn">上传图标并开始构建</button>
 <button id="clear_btn" type="button">清除已保存的令牌</button>
 <div id="status">还没运行。</div>
-<p><small>用完去 Actions 页看构建进度。构建成功后下载 APK 前要先卸载旧应用。</small></p>
+<p><small>用完去 Actions 页看构建进度。构建成功后下载 APK 前要先卸载旧应用。管已经做好的应用去 <a href="admin.html">总后台</a>。</small></p>
 <script>
 const $ = id => document.getElementById(id);
 const saved = JSON.parse(localStorage.getItem("pocketforge_builder") || "{}");
@@ -70,10 +70,13 @@ function readFileBase64(file) {
     r.readAsDataURL(file);
   });
 }
+function b64(str) {
+  return btoa(unescape(encodeURIComponent(str)));
+}
 async function gh(path, token, method, body) {
   const res = await fetch("https://api.github.com" + path, {
     method: method || "GET",
-        headers: { "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
+    headers: { "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
     body: body ? JSON.stringify(body) : undefined
   });
   const text = await res.text();
@@ -114,12 +117,25 @@ $("run_btn").onclick = async () => {
         message: "上传应用图标 app-icon.png", content, sha, branch: "main"
       });
     }
+    // 给这个应用建配置文件（没有才建，已有的不动，免得覆盖总后台里改好的侧边栏）
+    status.textContent = "正在准备应用配置…";
+    const cfgPath = "/repos/" + v.owner + "/" + v.repo + "/contents/configs/" + v.application_id + ".json";
+    let cfgExists = false;
+    try { await gh(cfgPath + "?ref=main", token); cfgExists = true; } catch (e) { /* 不存在就新建 */ }
+    if (!cfgExists) {
+      const cfg = { appName: v.app_name, startUrl: v.website_url, sidebar: [{ title: "首页", url: v.website_url }] };
+      await gh(cfgPath, token, "PUT", {
+        message: "新建应用配置 " + v.application_id,
+        content: b64(JSON.stringify(cfg, null, 2) + "\n"),
+        branch: "main"
+      });
+    }
     status.textContent = "图标已就绪，正在启动构建…";
     await gh("/repos/" + v.owner + "/" + v.repo + "/actions/workflows/build-apk.yml/dispatches", token, "POST", {
       ref: "main",
       inputs: { website_url: v.website_url, app_name: v.app_name, application_id: v.application_id, version_name: v.version_name, icon_url: v.icon_url }
     });
-    status.textContent = "已启动构建！\n去 Actions 页看进度：\nhttps://github.com/" + v.owner + "/" + v.repo + "/actions";
+    status.textContent = "已启动构建！\n去 Actions 页看进度：\nhttps://github.com/" + v.owner + "/" + v.repo + "/actions\n构建成功后，在总后台里就能管这个应用了。";
   } catch (e) {
     status.textContent = "失败：" + e.message;
   }
