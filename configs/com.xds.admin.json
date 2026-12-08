@@ -1,0 +1,16 @@
+{
+  "appName": "PocketForge总后台",
+  "startUrl": "https://xds4255425-bit.github.io/PocketForge/admin.html",
+  "serviceUrl": "https://xds4255425-bit.github.io/PocketForge/admin.html",
+  "dockColor": "#333333",
+  "sidebar": [
+    {
+      "title": "首页",
+      "url": "https://xds4255425-bit.github.io/PocketForge/admin.html"
+    },
+    {
+      "title": "打包页",
+      "url": "https://xds4255425-bit.github.io/PocketForge/builder.html"
+    }
+  ]
+}
