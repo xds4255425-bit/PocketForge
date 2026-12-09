@@ -33,8 +33,11 @@ import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import androidx.drawerlayout.widget.DrawerLayout
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.jvm.Volatile
@@ -340,7 +343,16 @@ class MainActivity : Activity() {
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             try {
-                val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                var fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                // QQ 群文件这类下载链接不带文件名，系统只能猜出“哈希.bin”；
+                // 这时用当前页面标题当文件名（群文件详情页的标题就是文件名，如 1096.apk）
+                if (fileName.endsWith(".bin", ignoreCase = true)) {
+                    val title = webView.title?.trim().orEmpty()
+                        .substringBefore(" (").substringBefore(" （")
+                    if (title.matches(Regex("^[^\\\\/:*?\"<>|]{1,100}\\.[A-Za-z0-9]{2,5}$"))) {
+                        fileName = title
+                    }
+                }
                 val request = DownloadManager.Request(Uri.parse(url))
                 request.setMimeType(mimeType)
                 request.addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url) ?: "")
@@ -663,6 +675,29 @@ class DownloadsActivity : Activity() {
             Toast.makeText(this, "文件不存在或未下载完成", Toast.LENGTH_SHORT).show()
             return
         }
+        // 读文件头 4 个字节：APK 本质是 ZIP，开头是 PK\x03\x04；
+        // QQ 群文件下载下来常被存成 .bin，系统认不出是安装包，就会用二进制查看器打开（黑屏转圈）
+        val isZip = try {
+            contentResolver.openInputStream(uri)?.use { ins ->
+                val head = ByteArray(4)
+                ins.read(head) == 4 && head[0] == 0x50.toByte() && head[1] == 0x4B.toByte() &&
+                    head[2] == 0x03.toByte() && head[3] == 0x04.toByte()
+            } ?: false
+        } catch (_: Exception) { false }
+        if (isZip) {
+            val name = try {
+                dm.query(DownloadManager.Query().setFilterById(id))?.use { c ->
+                    if (c.moveToFirst()) c.getString(c.getColumnIndex(DownloadManager.COLUMN_TITLE)) else null
+                }
+            } catch (_: Exception) { null }
+            if (name != null && name.endsWith(".apk", ignoreCase = true)) {
+                openApk(uri)
+            } else {
+                // 名字是 .bin 之类的：复制一份改名 .apk 再装，装完删掉临时文件
+                prepareAndInstallApk(uri, name ?: "download")
+            }
+            return
+        }
         val mime = dm.getMimeTypeForDownloadedFile(id) ?: "*/*"
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mime)
@@ -674,5 +709,36 @@ class DownloadsActivity : Activity() {
         } catch (_: Exception) {
             Toast.makeText(this, "无法打开此文件", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun openApk(uri: Uri) {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "无法打开安装包", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun prepareAndInstallApk(uri: Uri, baseName: String) {
+        Toast.makeText(this, "正在准备安装…", Toast.LENGTH_SHORT).show()
+        Thread {
+            try {
+                val safeName = baseName.substringBeforeLast('.')
+                    .replace(Regex("[\\\\/:*?\"<>|]"), "_").ifEmpty { "download" }
+                val outFile = File(cacheDir, "$safeName.apk")
+                contentResolver.openInputStream(uri)?.use { ins ->
+                    FileOutputStream(outFile).use { outs -> ins.copyTo(outs) }
+                } ?: throw IllegalStateException("无法读取文件")
+                val apkUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", outFile)
+                runOnUiThread { openApk(apkUri) }
+            } catch (_: Exception) {
+                runOnUiThread { Toast.makeText(this, "准备安装包失败", Toast.LENGTH_SHORT).show() }
+            }
+        }.start()
     }
 }
