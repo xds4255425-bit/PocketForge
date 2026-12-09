@@ -1,20 +1,28 @@
 {
   "appName": "小盗圣官网",
   "startUrl": "https://link3.cc/xds520",
-  "serviceUrl": "https://qun.qq.com/universal-share/share?ac=1&authKey=dmzzxWSbm%2Bu%2FoGHJin%2FxqHhJgz296d%2BLCSyJjVaj3o9H7VcXLirx4Etre%2FP28ww7&busi_data=eyJncm91cENvZGUiOiI1NzAzOTg0MjkiLCJ0b2tlbiI6Ik00enEzQmx2bHNxYXZrWUhDanRsNWFLUFFUZzF3L1d6Q3FOZzZLY0lPcTdETG5DS0hTL2JBMVpKTTJYVGx2OXAiLCJ1aW4iOiIzNDEyNTA2NjAifQ%3D%3D&data=cuw6p4mH3HQCrV4hPIvllzK2GIMRiQzRNylsWmKGv7YNVxpgpWj5ioTmT0Qxrr89mAmSNCDZlnj7hgl7CHNXnA&svctype=4&tempid=h5_group_info",
-  "dockColor": "#111111",
+  "serviceUrl": "https://qm.qq.com/q/cb5mkKSwfe",
+  "dockColor": "#B91C1C",
   "sidebar": [
     {
       "title": "首页",
-      "url": "https://link3.cc/xds520"
+      "url": "https://link3.cc/xds520",
+      "enabled": true
     },
     {
       "title": "ACE交流群",
-      "url": "https://qun.qq.com/universal-share/share?ac=1&authKey=wi7D0PJOtNc6mIAsntMHRTyTiO5%2BXyu50el43EsS54%2FQ4ncrdcZAagDCTUPXKQSc&busi_data=eyJncm91cENvZGUiOiIxMDc3MDg4MjQzIiwidG9rZW4iOiJGWlNoQ1FNcTFZS1pJbDVvUllrTDhUZWgrSWlXT1VVVXAzNUZ3eEsydC9KamRwRWlQYS9wWkhSUzNqZFNUd1J6IiwidWluIjoiMzQxMjUwNjYwIn0%3D&data=dNVvLm7cYrhlYlKPZ5RpZlYeyinL0DN-WRvGEf5zdOnNZsj5mimGBM9ZU7aYuyit-5FCQAmPrpLce3uXs2WPCQ&svctype=4&tempid=h5_group_info"
+      "url": "https://qun.qq.com/universal-share/share?ac=1&authKey=wi7D0PJOtNc6mIAsntMHRTyTiO5%2BXyu50el43EsS54%2FQ4ncrdcZAagDCTUPXKQSc&busi_data=eyJncm91cENvZGUiOiIxMDc3MDg4MjQzIiwidG9rZW4iOiJGWlNoQ1FNcTFZS1pJbDVvUllrTDhUZWgrSWlXT1VVVXAzNUZ3eEsydC9KamRwRWlQYS9wWkhSUzNqZFNUd1J6IiwidWluIjoiMzQxMjUwNjYwIn0%3D&data=dNVvLm7cYrhlYlKPZ5RpZlYeyinL0DN-WRvGEf5zdOnNZsj5mimGBM9ZU7aYuyit-5FCQAmPrpLce3uXs2WPCQ&svctype=4&tempid=h5_group_info",
+      "enabled": true
     },
     {
-      "title": "QQ售后群",
-      "url": "https://qun.qq.com/universal-share/share?ac=1&authKey=dmzzxWSbm%2Bu%2FoGHJin%2FxqHhJgz296d%2BLCSyJjVaj3o9H7VcXLirx4Etre%2FP28ww7&busi_data=eyJncm91cENvZGUiOiI1NzAzOTg0MjkiLCJ0b2tlbiI6Ik00enEzQmx2bHNxYXZrWUhDanRsNWFLUFFUZzF3L1d6Q3FOZzZLY0lPcTdETG5DS0hTL2JBMVpKTTJYVGx2OXAiLCJ1aW4iOiIzNDEyNTA2NjAifQ%3D%3D&data=cuw6p4mH3HQCrV4hPIvllzK2GIMRiQzRNylsWmKGv7YNVxpgpWj5ioTmT0Qxrr89mAmSNCDZlnj7hgl7CHNXnA&svctype=4&tempid=h5_group_info"
+      "title": "洛琪希售后群",
+      "url": "https://qun.qq.com/universal-share/share?ac=1&authKey=dmzzxWSbm%2Bu%2FoGHJin%2FxqHhJgz296d%2BLCSyJjVaj3o9H7VcXLirx4Etre%2FP28ww7&busi_data=eyJncm91cENvZGUiOiI1NzAzOTg0MjkiLCJ0b2tlbiI6Ik00enEzQmx2bHNxYXZrWUhDanRsNWFLUFFUZzF3L1d6Q3FOZzZLY0lPcTdETG5DS0hTL2JBMVpKTTJYVGx2OXAiLCJ1aW4iOiIzNDEyNTA2NjAifQ%3D%3D&data=cuw6p4mH3HQCrV4hPIvllzK2GIMRiQzRNylsWmKGv7YNVxpgpWj5ioTmT0Qxrr89mAmSNCDZlnj7hgl7CHNXnA&svctype=4&tempid=h5_group_info",
+      "enabled": true
+    },
+    {
+      "title": "xds公益交流群",
+      "url": "https://qun.qq.com/universal-share/share?ac=1&authKey=AdKEQaSNNaNfaGKS7GH%2BunNobaa6MkfuOn0l46aBc6FoDEEatv5c5tZk5slcJei1&busi_data=eyJncm91cENvZGUiOiIxMDQ5NDI4NTExIiwidG9rZW4iOiJoajd2QXNCc3FyUTByWlRSMC9PNURZZlQ1Qml3ekMwTWtlU2xKVmJJcWZTcjk4UFhRd1VJdUN1R1NtWFlESWE5IiwidWluIjoiMzQxMjUwNjYwIn0%3D&data=zHQg0T2s4Rk_myI0L7WnNAspwqMSq6rxG8pVNozPoUPfzxTifJs4vdg9513bPwrbopR9CmmizUhDkSL8l2tEDg&svctype=4&tempid=h5_group_info",
+      "enabled": true
     }
   ]
 }
