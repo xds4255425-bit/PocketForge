@@ -12,6 +12,17 @@ button{width:100%;padding:12px;font-size:17px;margin-top:12px}
 button.secondary{background:#eee;border:1px solid #ccc}
 .row{display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap}
 .row label{display:flex;align-items:center;gap:2px;margin:0;font-weight:normal;white-space:nowrap}
+.drag_handle{cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;font-size:18px;color:#999;padding:8px 2px;line-height:1}
+.row.dragging{box-shadow:0 6px 18px rgba(0,0,0,.25);opacity:.95;background:#fff}
+.row.placeholder{background:#eef2f7;border:2px dashed #c3cbd6;box-sizing:border-box}
+.switch{position:relative;display:inline-block;width:44px;height:24px;flex:none;margin:0;padding:0}
+.switch input{display:none}
+.switch .slider{position:absolute;inset:0;background:#ccc;border-radius:24px;transition:.2s;cursor:pointer}
+.switch .slider:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.switch input:checked + .slider{background:#7c3aed}
+.switch input:checked + .slider:before{transform:translateX(20px)}
+#toast{position:fixed;left:50%;bottom:80px;transform:translateX(-50%);background:rgba(0,0,0,.85);color:#fff;padding:10px 18px;border-radius:8px;font-size:15px;opacity:0;pointer-events:none;transition:opacity .25s;z-index:99;white-space:nowrap}
+#toast.show{opacity:1}
 .row input{flex:1}
 .row button{width:auto;margin-top:0;padding:8px 12px}
 #status{white-space:pre-wrap;background:#f2f2f2;padding:12px;margin-top:16px}
@@ -57,7 +68,7 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
   <option value="#6B21A8">深紫</option>
   <option value="#0F766E">深青</option>
 </select>
-<label>侧边栏跳转窗口（点左上角 ☰ 菜单或从左边缘右滑打开；↑↓ 调顺序，取消勾选“显示”就藏起来）</label>
+<label>侧边栏跳转窗口（点左上角 ☰ 菜单或从左边缘右滑打开；按住左侧 ⠿ 上下拖动调顺序，拨动开关隐藏/显示窗口，改完点保存配置）</label>
 <div id="sidebar_list"></div>
 <button id="add_row_btn" class="secondary" type="button">＋ 加一个窗口</button>
 <button id="save_btn">保存配置（3 秒内自动更新）</button>
@@ -73,9 +84,18 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 <button id="rebuild_btn">上传图标并重新打包</button>
 
 <div id="status">还没操作。先点“读取当前配置”，确认显示的是现在的网址和侧边栏，再改。</div>
+<div id="toast"></div>
 <p><small>做新应用去 <a href="builder.html">打包页</a>；看构建进度去 <a href="https://github.com/xds4255425-bit/PocketForge/actions">Actions 页</a>。</small></p>
 <script>
 const $ = id => document.getElementById(id);
+let toastTimer = null;
+function showToast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 1500);
+}
 let currentAppId = "com.xds";
 let currentAppName = "小盗圣官网";
 const saved = JSON.parse(localStorage.getItem("pocketforge_builder") || "{}");
@@ -85,23 +105,19 @@ if (saved.token) $("token").value = saved.token;
 function addRow(title, url, enabled) {
   const div = document.createElement("div");
   div.className = "row";
-  div.innerHTML = '<input type="text" class="sb_title" placeholder="窗口名字，如 首页">'
+  div.innerHTML = '<span class="drag_handle" title="按住拖动排序">⠿</span>'
+    + '<input type="text" class="sb_title" placeholder="窗口名字，如 首页">'
     + '<input type="text" class="sb_url" placeholder="https://…">'
-    + '<button type="button" class="up_btn" title="上移">↑</button>'
-    + '<button type="button" class="down_btn" title="下移">↓</button>'
-    + '<label class="show_label"><input type="checkbox" class="sb_show">显示</label>'
+    + '<label class="switch" title="显示/隐藏这个窗口"><input type="checkbox" class="sb_show"><span class="slider"></span></label>'
     + '<button type="button" class="del_btn">删</button>';
   div.querySelector(".sb_title").value = title || "";
   div.querySelector(".sb_url").value = url || "";
   div.querySelector(".sb_show").checked = enabled !== false;
-  div.querySelector(".up_btn").onclick = () => {
-    const prev = div.previousElementSibling;
-    if (prev) $("sidebar_list").insertBefore(div, prev);
-  };
-  div.querySelector(".down_btn").onclick = () => {
-    const next = div.nextElementSibling;
-    if (next) $("sidebar_list").insertBefore(div, next.nextSibling);
-  };
+  div.querySelector(".sb_show").addEventListener("change", () => {
+    const name = div.querySelector(".sb_title").value.trim() || "窗口";
+    showToast(div.querySelector(".sb_show").checked ? name + "已显示" : name + "已隐藏");
+  });
+  makeDraggable(div);
   div.querySelector(".del_btn").onclick = () => {
     if (document.querySelectorAll("#sidebar_list .row").length <= 1) {
       $("status").textContent = "侧边栏至少留一个窗口。";
@@ -110,6 +126,53 @@ function addRow(title, url, enabled) {
     div.remove();
   };
   $("sidebar_list").appendChild(div);
+}
+
+// 按住左侧把手拖动排序：拖起来的行浮在手指下面，其他行让出空位
+function makeDraggable(div) {
+  const handle = div.querySelector(".drag_handle");
+  handle.addEventListener("pointerdown", (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
+    const list = $("sidebar_list");
+    const rect = div.getBoundingClientRect();
+    const offsetY = e.clientY - rect.top;
+    const ph = document.createElement("div");
+    ph.className = "row placeholder";
+    ph.style.height = rect.height + "px";
+    list.insertBefore(ph, div);
+    div.classList.add("dragging");
+    div.style.width = rect.width + "px";
+    div.style.position = "fixed";
+    div.style.left = rect.left + "px";
+    div.style.top = (e.clientY - offsetY) + "px";
+    div.style.zIndex = "20";
+    document.body.appendChild(div);
+    try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+    function move(ev) {
+      div.style.top = (ev.clientY - offsetY) + "px";
+      let before = null;
+      list.querySelectorAll(".row").forEach(r => {
+        if (r === ph || before) return;
+        const rr = r.getBoundingClientRect();
+        if (ev.clientY < rr.top + rr.height / 2) before = r;
+      });
+      if (before) list.insertBefore(ph, before);
+      else list.appendChild(ph);
+    }
+    function up() {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+      div.classList.remove("dragging");
+      div.style.cssText = "";
+      list.insertBefore(div, ph);
+      ph.remove();
+    }
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  });
 }
 addRow("首页", "https://link3.cc/xds520");
 
