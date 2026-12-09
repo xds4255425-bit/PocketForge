@@ -705,7 +705,10 @@ class DownloadsActivity : Activity() {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {
-            startActivity(intent)
+            // 下载好点开时不直接指定打开方式，弹出系统选择框，让用户自选浏览器或应用打开
+            val chooser = Intent.createChooser(intent, "选择打开方式")
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(chooser)
         } catch (_: Exception) {
             Toast.makeText(this, "无法打开此文件", Toast.LENGTH_SHORT).show()
         }
@@ -718,7 +721,10 @@ class DownloadsActivity : Activity() {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {
-            startActivity(intent)
+            // 安装时不直接跳安装器，弹出系统选择框，让用户自选浏览器或应用来安装
+            val chooser = Intent.createChooser(intent, "选择安装应用")
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(chooser)
         } catch (_: Exception) {
             Toast.makeText(this, "无法打开安装包", Toast.LENGTH_SHORT).show()
         }
