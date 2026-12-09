@@ -451,6 +451,8 @@ class MainActivity : Activity() {
                     val obj = arr.optJSONObject(i) ?: continue
                     val title = obj.optString("title", "")
                     val url = obj.optString("url", "")
+                    // 总后台关掉“显示”的窗口就不在应用里出现；老配置没有 enabled 默认显示
+                    if (!obj.optBoolean("enabled", true)) continue
                     if (title.isNotEmpty() && (url.startsWith("https://") || url.startsWith("http://"))) {
                         list.add(title to url)
                     }
