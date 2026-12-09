@@ -123,7 +123,7 @@ $("run_btn").onclick = async () => {
     let cfgExists = false;
     try { await gh(cfgPath + "?ref=main", token); cfgExists = true; } catch (e) { /* 不存在就新建 */ }
     if (!cfgExists) {
-      const cfg = { appName: v.app_name, startUrl: v.website_url, serviceUrl: v.website_url, dockColor: "#333333", sidebar: [{ title: "首页", url: v.website_url }] };
+      const cfg = { appName: v.app_name, startUrl: v.website_url, serviceUrl: v.website_url, dockColor: "#333333", sidebar: [{ title: "首页", url: v.website_url, enabled: true }] };
       await gh(cfgPath, token, "PUT", {
         message: "新建应用配置 " + v.application_id,
         content: b64(JSON.stringify(cfg, null, 2) + "\n"),
