@@ -10,7 +10,8 @@ label{display:block;margin:12px 0 4px;font-weight:bold}
 input[type=text],input[type=password],select{width:100%;padding:10px;box-sizing:border-box;font-size:16px}
 button{width:100%;padding:12px;font-size:17px;margin-top:12px}
 button.secondary{background:#eee;border:1px solid #ccc}
-.row{display:flex;gap:8px;align-items:center;margin-top:8px}
+.row{display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap}
+.row label{display:flex;align-items:center;gap:2px;margin:0;font-weight:normal;white-space:nowrap}
 .row input{flex:1}
 .row button{width:auto;margin-top:0;padding:8px 12px}
 #status{white-space:pre-wrap;background:#f2f2f2;padding:12px;margin-top:16px}
@@ -56,7 +57,7 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
   <option value="#6B21A8">深紫</option>
   <option value="#0F766E">深青</option>
 </select>
-<label>侧边栏跳转窗口（点左上角 ☰ 菜单或从左边缘右滑打开）</label>
+<label>侧边栏跳转窗口（点左上角 ☰ 菜单或从左边缘右滑打开；↑↓ 调顺序，取消勾选“显示”就藏起来）</label>
 <div id="sidebar_list"></div>
 <button id="add_row_btn" class="secondary" type="button">＋ 加一个窗口</button>
 <button id="save_btn">保存配置（3 秒内自动更新）</button>
@@ -81,14 +82,26 @@ const saved = JSON.parse(localStorage.getItem("pocketforge_builder") || "{}");
 for (const k of ["owner","repo"]) { if (saved[k]) $(k).value = saved[k]; }
 if (saved.token) $("token").value = saved.token;
 
-function addRow(title, url) {
+function addRow(title, url, enabled) {
   const div = document.createElement("div");
   div.className = "row";
   div.innerHTML = '<input type="text" class="sb_title" placeholder="窗口名字，如 首页">'
     + '<input type="text" class="sb_url" placeholder="https://…">'
+    + '<button type="button" class="up_btn" title="上移">↑</button>'
+    + '<button type="button" class="down_btn" title="下移">↓</button>'
+    + '<label class="show_label"><input type="checkbox" class="sb_show">显示</label>'
     + '<button type="button" class="del_btn">删</button>';
   div.querySelector(".sb_title").value = title || "";
   div.querySelector(".sb_url").value = url || "";
+  div.querySelector(".sb_show").checked = enabled !== false;
+  div.querySelector(".up_btn").onclick = () => {
+    const prev = div.previousElementSibling;
+    if (prev) $("sidebar_list").insertBefore(div, prev);
+  };
+  div.querySelector(".down_btn").onclick = () => {
+    const next = div.nextElementSibling;
+    if (next) $("sidebar_list").insertBefore(div, next.nextSibling);
+  };
   div.querySelector(".del_btn").onclick = () => {
     if (document.querySelectorAll("#sidebar_list .row").length <= 1) {
       $("status").textContent = "侧边栏至少留一个窗口。";
@@ -103,7 +116,7 @@ addRow("首页", "https://link3.cc/xds520");
 function readSidebar() {
   const items = [];
   document.querySelectorAll("#sidebar_list .row").forEach(r => {
-    items.push({ title: r.querySelector(".sb_title").value.trim(), url: r.querySelector(".sb_url").value.trim() });
+    items.push({ title: r.querySelector(".sb_title").value.trim(), url: r.querySelector(".sb_url").value.trim(), enabled: r.querySelector(".sb_show").checked });
   });
   return items;
 }
@@ -185,7 +198,7 @@ async function selectApp(id) {
     if (cfg.dockColor) $("dock_color").value = cfg.dockColor;
     if (Array.isArray(cfg.sidebar) && cfg.sidebar.length) {
       $("sidebar_list").innerHTML = "";
-      cfg.sidebar.forEach(s => addRow(s.title || "", s.url || ""));
+      cfg.sidebar.forEach(s => addRow(s.title || "", s.url || "", s.enabled !== false));
     }
     status.textContent = "已切换到 " + currentAppName + "（" + id + "）。改完点“保存配置”，不用重启，3 秒内自动更新。";
   } catch (e) {
@@ -204,7 +217,7 @@ $("load_btn").onclick = async () => {
     if (cfg.dockColor) $("dock_color").value = cfg.dockColor;
     if (Array.isArray(cfg.sidebar) && cfg.sidebar.length) {
       $("sidebar_list").innerHTML = "";
-      cfg.sidebar.forEach(s => addRow(s.title || "", s.url || ""));
+      cfg.sidebar.forEach(s => addRow(s.title || "", s.url || "", s.enabled !== false));
     }
     status.textContent = "已读取当前配置。改完点“保存配置”，不用重启，3 秒内自动更新。";
   } catch (e) {
@@ -225,6 +238,7 @@ $("save_btn").onclick = async () => {
     if (serviceUrl && !/^https?:\/\//.test(serviceUrl)) throw new Error("联系售后链接必须是 http 或 https 开头。");
     const sidebar = readSidebar();
     if (!sidebar.length) throw new Error("侧边栏至少留一个窗口。");
+    if (!sidebar.some(s => s.enabled)) throw new Error("侧边栏至少留一个显示的窗口。");
     for (const s of sidebar) {
       if (!s.title) throw new Error("每个窗口都要填名字。");
       if (!/^https:\/\//.test(s.url)) throw new Error("窗口“" + s.title + "”的地址必须是 https 开头。");
