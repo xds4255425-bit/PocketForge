@@ -27,7 +27,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: pocketforge-${{ github.ref }}-${{ github.run_id }}
@@ -108,3 +108,63 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish release and update latest version
+        # 打包成功后：把 APK 发到 GitHub Release（公开直链，不用登录就能下），
+        # 再把最新版本号（运行编号）和安装包地址写进 configs/<包名>.json，
+        # 旧版应用下次拉配置时看到新版本号，就会弹出强制更新。
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_APP_ID: ${{ inputs.application_id }}
+          INPUT_VERSION: ${{ inputs.version_name }}
+          INPUT_APP_NAME: ${{ inputs.app_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -e
+          APK_FILE="dist/${INPUT_APP_ID}-${INPUT_VERSION}.apk"
+          TAG="build-${RUN_NUMBER}"
+          gh release create "$TAG" "$APK_FILE" \
+            --title "Build #${RUN_NUMBER} - ${INPUT_APP_NAME}" \
+            --notes "PocketForge 自动打包：${INPUT_APP_NAME} (${INPUT_APP_ID})，可直接覆盖安装旧版。"
+          python3 - "$INPUT_APP_ID" "$INPUT_VERSION" "$INPUT_APP_NAME" "$RUN_NUMBER" <<'PYEOF'
+          import base64, json, os, sys, urllib.request
+          app_id, version, app_name, run_number = sys.argv[1:5]
+          repo = os.environ.get("GITHUB_REPOSITORY", "xds4255425-bit/PocketForge")
+          token = os.environ.get("GH_TOKEN", "")
+          api = "https://api.github.com/repos/" + repo + "/contents/configs/" + app_id + ".json"
+          headers = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+
+          def gh_req(method, url, body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              req_headers = dict(headers)
+              if data is not None:
+                  req_headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(url, data=data, method=method, headers=req_headers)
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return resp.status, json.loads(resp.read() or b"{}")
+
+          apk_url = "https://github.com/" + repo + "/releases/download/build-" + run_number + "/" + app_id + "-" + version + ".apk"
+          for attempt in range(2):
+              try:
+                  _, cur = gh_req("GET", api + "?ref=main")
+                  sha = cur.get("sha")
+                  cfg = json.loads(base64.b64decode(cur["content"]))
+              except Exception as e:
+                  print("config not found, creating new:", e)
+                  sha = None
+                  cfg = {"appName": app_name, "startUrl": "", "serviceUrl": "", "dockColor": "#333333", "sidebar": []}
+              cfg["latestVersionCode"] = int(run_number)
+              cfg["apkUrl"] = apk_url
+              content = base64.b64encode((json.dumps(cfg, ensure_ascii=False, indent=2) + "\n").encode()).decode()
+              body = {"message": "更新最新版本 " + app_id + "：build-" + run_number, "content": content, "branch": "main"}
+              if sha:
+                  body["sha"] = sha
+              try:
+                  gh_req("PUT", api, body)
+                  print("Updated configs/" + app_id + ".json")
+                  break
+              except Exception as e:
+                  print("config update attempt failed:", e)
+                  if attempt == 1:
+                      raise
+          PYEOF
