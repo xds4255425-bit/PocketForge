@@ -94,6 +94,8 @@ class MainActivity : Activity() {
     // 打包成功后工作流会自动写进配置；启动和每 3 秒轮询时都会比一次版本号
     private var latestVersionCode: Int = 0
     private var latestApkUrl: String = ""
+    // 总后台强制更新开关：默认开；关了旧版打开不弹更新，只热更新网址/侧边栏
+    private var forceUpdateEnabled: Boolean = true
     private var updateDialogShowing = false
     private var updatePromptedVersion = -1
     private var updateDownloadId: Long = -1L
@@ -485,6 +487,7 @@ class MainActivity : Activity() {
             val remoteLatestCode = cfg.optInt("latestVersionCode", 0)
             val remoteApkRaw = cfg.optString("apkUrl", "")
             val remoteApk = if (remoteApkRaw.startsWith("https://")) remoteApkRaw else ""
+            val remoteForceUpdate = cfg.optBoolean("forceUpdateEnabled", true)
             val arr = cfg.optJSONArray("sidebar")
             if (arr != null) {
                 val list = mutableListOf<Pair<String, String>>()
@@ -515,6 +518,7 @@ class MainActivity : Activity() {
                 }
                 latestVersionCode = remoteLatestCode
                 latestApkUrl = remoteApk
+                forceUpdateEnabled = remoteForceUpdate
                 checkForUpdate()
                 if (reloadStart && startUrl != GeneratedConfig.START_URL) webView.loadUrl(startUrl)
             }
@@ -528,12 +532,25 @@ class MainActivity : Activity() {
     // 第一次还要在设置里开一次“允许安装未知应用”，之后就不用再开了。
     private fun checkForUpdate() {
         if (isFinishing || isDestroyed) return
+        // 总后台关了强制更新开关：旧版打开不弹更新
+        if (!forceUpdateEnabled) return
         if (latestVersionCode <= 0 || latestApkUrl.isEmpty()) return
         val currentCode = try { BuildConfig.VERSION_CODE } catch (_: Exception) { 0 }
         if (latestVersionCode <= currentCode) return
-        if (updateDownloadId >= 0 || updateDialogShowing) return
-        if (updatePromptedVersion == latestVersionCode) return
-        updatePromptedVersion = latestVersionCode
+        if (updateDialogShowing) return
+        // 每次进旧版都要弹：不记“这个版本已经提醒过”。
+        // 只有正在下载时不重复弹；已经下好但没装的，下次进来照样弹，
+        // 点“立即更新”就直接装已下好的包，不用重新下载。
+        if (updateDownloadId >= 0) {
+            val st = try {
+                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                dm.query(DownloadManager.Query().setFilterById(updateDownloadId))?.use { c ->
+                    if (c.moveToFirst()) c.getInt(c.getColumnIndex(DownloadManager.COLUMN_STATUS)) else -1
+                } ?: -1
+            } catch (_: Exception) { -1 }
+            if (st == DownloadManager.STATUS_RUNNING || st == DownloadManager.STATUS_PENDING || st == DownloadManager.STATUS_PAUSED) return
+            updateDownloadId = -1L
+        }
         updateDialogShowing = true
         try {
             AlertDialog.Builder(this)
@@ -547,7 +564,6 @@ class MainActivity : Activity() {
                 .show()
         } catch (_: Exception) {
             updateDialogShowing = false
-            updatePromptedVersion = -1
         }
     }
 
@@ -577,6 +593,26 @@ class MainActivity : Activity() {
             }
             return
         }
+        // 已经下好这个版本的包：直接装，不重新下载
+        try {
+            val savedId = prefs.getLong("update_download_id", -1L)
+            val savedVersion = prefs.getInt("update_version", 0)
+            if (savedId >= 0 && savedVersion == latestVersionCode) {
+                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                val st = dm.query(DownloadManager.Query().setFilterById(savedId))?.use { c ->
+                    if (c.moveToFirst()) c.getInt(c.getColumnIndex(DownloadManager.COLUMN_STATUS)) else -1
+                } ?: -1
+                if (st == DownloadManager.STATUS_SUCCESSFUL) {
+                    val uri = dm.getUriForDownloadedFile(savedId)
+                    if (uri != null) {
+                        updateDownloadId = savedId
+                        registerUpdateDownloadReceiver()
+                        installUpdateApk(uri)
+                        return
+                    }
+                }
+            }
+        } catch (_: Exception) { }
         try {
             val fileName = "update-$latestVersionCode.apk"
             val request = DownloadManager.Request(Uri.parse(latestApkUrl)).apply {
@@ -730,9 +766,8 @@ class MainActivity : Activity() {
                 if (c.moveToFirst()) c.getInt(c.getColumnIndex(DownloadManager.COLUMN_STATUS)) else -1
             } ?: -1
             if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                updateDownloadId = id
-                registerUpdateDownloadReceiver()
-                dm.getUriForDownloadedFile(id)?.let { installUpdateApk(it) }
+                // 已下好但没装：这次进来先弹更新框，点“立即更新”再装，不静默直接装
+                updateDownloadId = -1L
             } else if (status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PENDING || status == DownloadManager.STATUS_PAUSED) {
                 updateDownloadId = id
                 registerUpdateDownloadReceiver()
@@ -1390,10 +1425,9 @@ class DownloadsActivity : Activity() {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {
-            // 安装时不直接跳安装器，弹出系统选择框，让用户自选浏览器或应用来安装
-            val chooser = Intent.createChooser(intent, "选择安装应用")
-            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            startActivity(chooser)
+            // 安装时不直接跳安装器，弹出系统选择框，让用户自选浏览器或应用来安装；
+            // 选择框里再额外加上手机自带的浏览器（系统浏览器默认不认安装包，不加就出不来）
+            startActivity(chooserWithSystemBrowser(intent, "选择安装应用", uri, "application/vnd.android.package-archive"))
         } catch (_: Exception) {
             Toast.makeText(this, "无法打开安装包", Toast.LENGTH_SHORT).show()
         }
@@ -1406,10 +1440,8 @@ class DownloadsActivity : Activity() {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {
-            // 视频也弹出系统选择框，让用户自选播放器
-            val chooser = Intent.createChooser(intent, "选择播放器")
-            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            startActivity(chooser)
+            // 视频也弹出系统选择框，让用户自选播放器；同样加上手机自带的浏览器
+            startActivity(chooserWithSystemBrowser(intent, "选择播放器", uri, "video/mp4"))
         } catch (_: Exception) {
             Toast.makeText(this, "无法打开视频", Toast.LENGTH_SHORT).show()
         }
@@ -1469,6 +1501,49 @@ class DownloadsActivity : Activity() {
         }.start()
     }
 
+    // 手机自带的浏览器：先找一加 / OPPO 自带浏览器（com.heytap.browser），
+    // 没装再用系统默认浏览器。系统选择框默认只列认这个文件类型的应用，
+    // 自带浏览器不认安装包 / 视频，所以要靠 EXTRA_INITIAL_INTENTS 额外加进去。
+    private fun findSystemBrowserPackage(): String? {
+        val known = listOf(
+            "com.heytap.browser", "com.oppo.browser", "com.coloros.browser",
+            "com.android.browser", "com.huawei.browser", "com.mi.globalbrowser",
+            "com.samsung.android.app.sbrowser", "com.vivo.browser"
+        )
+        for (pkg in known) {
+            try {
+                packageManager.getPackageInfo(pkg, 0)
+                return pkg
+            } catch (_: Exception) { }
+        }
+        return try {
+            val httpIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+            packageManager.resolveActivity(httpIntent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+                ?.activityInfo?.packageName?.takeIf { it != packageName }
+        } catch (_: Exception) { null }
+    }
+
+    private fun chooserWithSystemBrowser(intent: Intent, title: String, uri: Uri, mime: String): Intent {
+        val chooser = Intent.createChooser(intent, title)
+        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            val browserPkg = findSystemBrowserPackage() ?: return chooser
+            val already = try {
+                packageManager.queryIntentActivities(intent, 0).any { it.activityInfo?.packageName == browserPkg }
+            } catch (_: Exception) { false }
+            if (already) return chooser
+            val browserIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                setPackage(browserPkg)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                clipData = android.content.ClipData.newUri(contentResolver, "file", uri)
+            }
+            chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(browserIntent))
+        } catch (_: Exception) { }
+        return chooser
+    }
+
     // 通用打开：像浏览器下载管理一样，弹出系统选择框，让用户自选应用打开
     private fun openWithChooser(uri: Uri, mime: String) {
         val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -1477,9 +1552,7 @@ class DownloadsActivity : Activity() {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {
-            val chooser = Intent.createChooser(intent, "选择打开方式")
-            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            startActivity(chooser)
+            startActivity(chooserWithSystemBrowser(intent, "选择打开方式", uri, mime))
         } catch (_: Exception) {
             Toast.makeText(this, "无法打开此文件", Toast.LENGTH_SHORT).show()
         }
