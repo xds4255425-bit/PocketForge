@@ -152,7 +152,7 @@ jobs:
               except Exception as e:
                   print("config not found, creating new:", e)
                   sha = None
-                  cfg = {"appName": app_name, "startUrl": "", "serviceUrl": "", "dockColor": "#333333", "sidebar": []}
+                  cfg = {"appName": app_name, "startUrl": "", "serviceUrl": "", "dockColor": "#333333", "forceUpdateEnabled": True, "sidebar": []}
               cfg["latestVersionCode"] = int(run_number)
               cfg["apkUrl"] = apk_url
               content = base64.b64encode((json.dumps(cfg, ensure_ascii=False, indent=2) + "\n").encode()).decode()
