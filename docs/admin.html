@@ -68,6 +68,11 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
   <option value="#6B21A8">深紫</option>
   <option value="#0F766E">深青</option>
 </select>
+<label>最新版本号（应用内强制更新用：每次打包成功后工作流会自动填好，不用手动改）</label>
+<input type="text" id="latest_version" placeholder="例如 39">
+<label>最新安装包地址（应用内强制更新用：每次打包成功后工作流会自动填好，不用手动改）</label>
+<input type="text" id="apk_url" placeholder="https://github.com/…/releases/download/…apk">
+<p><small>旧版应用打开时发现这里的版本号比自己新，就会强制弹出更新：点“立即更新”自动下载安装包，下载完自动弹出安装界面，点“安装”就覆盖安装好，不用再手动发安装包。</small></p>
 <label>侧边栏跳转窗口（点左上角 ☰ 菜单或从左边缘右滑打开；按住左侧 ⠿ 上下拖动调顺序，拨动开关隐藏/显示窗口，改完点保存配置）</label>
 <div id="sidebar_list"></div>
 <button id="add_row_btn" class="secondary" type="button">＋ 加一个窗口</button>
@@ -259,6 +264,8 @@ async function selectApp(id) {
     if (cfg.serviceUrl) $("service_url").value = cfg.serviceUrl;
     else if (Array.isArray(cfg.sidebar)) { const q = cfg.sidebar.find(s => s.title === "QQ售后群"); if (q && q.url) $("service_url").value = q.url; }
     if (cfg.dockColor) $("dock_color").value = cfg.dockColor;
+    if (cfg.latestVersionCode !== undefined && cfg.latestVersionCode !== null) $("latest_version").value = cfg.latestVersionCode;
+    if (cfg.apkUrl) $("apk_url").value = cfg.apkUrl;
     if (Array.isArray(cfg.sidebar) && cfg.sidebar.length) {
       $("sidebar_list").innerHTML = "";
       cfg.sidebar.forEach(s => addRow(s.title || "", s.url || "", s.enabled !== false));
@@ -278,6 +285,8 @@ $("load_btn").onclick = async () => {
     if (cfg.serviceUrl) $("service_url").value = cfg.serviceUrl;
     else if (Array.isArray(cfg.sidebar)) { const q = cfg.sidebar.find(s => s.title === "QQ售后群"); if (q && q.url) $("service_url").value = q.url; }
     if (cfg.dockColor) $("dock_color").value = cfg.dockColor;
+    if (cfg.latestVersionCode !== undefined && cfg.latestVersionCode !== null) $("latest_version").value = cfg.latestVersionCode;
+    if (cfg.apkUrl) $("apk_url").value = cfg.apkUrl;
     if (Array.isArray(cfg.sidebar) && cfg.sidebar.length) {
       $("sidebar_list").innerHTML = "";
       cfg.sidebar.forEach(s => addRow(s.title || "", s.url || "", s.enabled !== false));
@@ -306,8 +315,18 @@ $("save_btn").onclick = async () => {
       if (!s.title) throw new Error("每个窗口都要填名字。");
       if (!/^https:\/\//.test(s.url)) throw new Error("窗口“" + s.title + "”的地址必须是 https 开头。");
     }
+    const latestRaw = $("latest_version").value.trim();
+    let latestVersionCode = null;
+    if (latestRaw) {
+      if (!/^\d+$/.test(latestRaw)) throw new Error("最新版本号必须是数字。");
+      latestVersionCode = parseInt(latestRaw, 10);
+    }
+    const apkUrl = $("apk_url").value.trim();
+    if (apkUrl && !/^https:\/\//.test(apkUrl)) throw new Error("最新安装包地址必须是 https 开头。");
     saveTokenMaybe();
     const cfg = { appName: currentAppName, startUrl: startUrl, serviceUrl: serviceUrl, dockColor: $("dock_color").value, sidebar: sidebar };
+    if (latestVersionCode !== null) cfg.latestVersionCode = latestVersionCode;
+    if (apkUrl) cfg.apkUrl = apkUrl;
     const content = b64(JSON.stringify(cfg, null, 2) + "\n");
     const path = "/repos/" + $("owner").value.trim() + "/" + $("repo").value.trim() + "/contents/configs/" + currentAppId + ".json";
     status.textContent = "正在保存配置…";
@@ -371,7 +390,7 @@ $("rebuild_btn").onclick = async () => {
       ref: "main",
       inputs: { website_url: v.website_url, app_name: v.app_name, application_id: v.application_id, version_name: v.version_name, icon_url: v.icon_url }
     });
-    status.textContent = "已启动构建！\n去 Actions 页看进度：\nhttps://github.com/" + v.owner + "/" + v.repo + "/actions\n构建成功后下载新 APK，安装前先卸载旧应用。";
+    status.textContent = "已启动构建！\n去 Actions 页看进度：\nhttps://github.com/" + v.owner + "/" + v.repo + "/actions\n构建成功后，旧版应用打开时会自动弹出强制更新，点一下就能覆盖安装；也可以在 Actions 页下载新 APK 直接覆盖安装，不用卸载。";
   } catch (e) {
     status.textContent = "失败：" + e.message;
   }
