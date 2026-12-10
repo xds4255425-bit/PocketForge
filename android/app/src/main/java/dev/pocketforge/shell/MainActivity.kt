@@ -793,11 +793,15 @@ class MainActivity : Activity() {
                     // 不是失败：系统要弹出“安装”确认界面，等客户点“安装”；
                     // 之前这里当成失败直接关掉了，所以安装界面一直没弹出来
                     try {
+                        // 系统把确认安装的界面放在 Intent.EXTRA_INTENT 里；
+                        // 再兜底试一次 "android.content.pm.extra.INTENT"，防止个别系统用的键不同
                         val confirmIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            intent.getParcelableExtra(PackageInstaller.EXTRA_INTENT, Intent::class.java)
+                            intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                                ?: intent.getParcelableExtra("android.content.pm.extra.INTENT", Intent::class.java)
                         } else {
                             @Suppress("DEPRECATION")
-                            intent.getParcelableExtra(PackageInstaller.EXTRA_INTENT) as? Intent
+                            (intent.getParcelableExtra(Intent.EXTRA_INTENT) as? Intent)
+                                ?: @Suppress("DEPRECATION") (intent.getParcelableExtra("android.content.pm.extra.INTENT") as? Intent)
                         }
                         if (confirmIntent != null) {
                             confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
