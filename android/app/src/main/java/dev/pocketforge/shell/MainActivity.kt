@@ -399,7 +399,7 @@ class MainActivity : Activity() {
         resumePendingUpdate()
     }
 
-    // 上次拿到配置时的 ETag：下次带上它，没改就返回 304，不占接口次数
+    // 上次拿到配置时的 ETag：下次带上它，没改就返回 304（带令牌时不占接口次数）
     private var lastConfigETag: String? = null
 
     // 从总后台拉取配置：configs/<包名>.json，里面是目标网址和侧边栏链接
@@ -417,7 +417,8 @@ class MainActivity : Activity() {
             var json: JSONObject? = null
             var unchanged = false
             // 先走 GitHub 接口拿配置：保存后立刻就能拿到最新内容，不会被网上 5 分钟的文件缓存拖住。
-            // 带上次的 ETag，没改动就返回 304（不占接口次数），改了才返回新内容。
+            // 带上次的 ETag，没改动就返回 304（带令牌时不占接口次数），改了才返回新内容。
+            // 带令牌拉配置：令牌是打包时从仓库 Secret 写进来的只读令牌，没有就不带。
             try {
                 val parts = GeneratedConfig.CONFIG_URL
                     .removePrefix("https://raw.githubusercontent.com/").split("/")
@@ -427,6 +428,7 @@ class MainActivity : Activity() {
                     val apiConn = URL(apiUrl).openConnection() as HttpURLConnection
                     apiConn.setRequestProperty("User-Agent", "PocketForge")
                     apiConn.setRequestProperty("Accept", "application/vnd.github+json")
+                    if (GeneratedConfig.CONFIG_TOKEN.isNotEmpty()) apiConn.setRequestProperty("Authorization", "Bearer " + GeneratedConfig.CONFIG_TOKEN)
                     lastConfigETag?.let { apiConn.setRequestProperty("If-None-Match", it) }
                     apiConn.connectTimeout = 5000
                     apiConn.readTimeout = 5000
