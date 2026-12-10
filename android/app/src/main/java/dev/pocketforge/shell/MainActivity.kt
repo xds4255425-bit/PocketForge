@@ -1,6 +1,7 @@
 package dev.pocketforge.shell
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -15,6 +16,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.SafeBrowsingResponse
 import android.webkit.URLUtil
@@ -26,6 +28,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.ArrayAdapter
+import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -40,6 +43,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import kotlin.jvm.Volatile
 import kotlin.math.abs
 
@@ -342,37 +346,133 @@ class MainActivity : Activity() {
         }
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-            try {
-                var fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-                // QQ 群文件这类下载链接不带文件名，系统只能猜出“哈希.bin”；
-                // 这时用当前页面标题当文件名（群文件详情页的标题就是文件名，如 1096.apk）
-                if (fileName.endsWith(".bin", ignoreCase = true)) {
-                    val title = webView.title?.trim().orEmpty()
-                        .substringBefore(" (").substringBefore(" （")
-                    if (title.matches(Regex("^[^\\\\/:*?\"<>|]{1,100}\\.[A-Za-z0-9]{2,5}$"))) {
-                        fileName = title
-                    }
+            // 先在后台问一遍链接真正的文件名，问到了再开始下，
+            // 这样列表里显示的就是链接本身的文件名，不再是哈希.bin
+            val pageTitle = webView.title?.trim().orEmpty()
+            val cookie = try { CookieManager.getInstance().getCookie(url) ?: "" } catch (_: Exception) { "" }
+            Toast.makeText(this, "正在确认文件名…", Toast.LENGTH_SHORT).show()
+            Thread {
+                val fileName = resolveDownloadFileName(url, contentDisposition, mimeType, pageTitle, cookie, userAgent)
+                try {
+                    val request = DownloadManager.Request(Uri.parse(url))
+                    request.setMimeType(mimeType)
+                    if (cookie.isNotEmpty()) request.addRequestHeader("Cookie", cookie)
+                    request.addRequestHeader("User-Agent", userAgent)
+                    request.setTitle(fileName)
+                    request.setDescription("正在下载…")
+                    request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                    val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                    dm.enqueue(request)
+                    runOnUiThread { Toast.makeText(this, "已开始下载 $fileName，点“下载列表”查看", Toast.LENGTH_LONG).show() }
+                } catch (_: Exception) {
+                    runOnUiThread { Toast.makeText(this, "下载失败", Toast.LENGTH_SHORT).show() }
                 }
-                val request = DownloadManager.Request(Uri.parse(url))
-                request.setMimeType(mimeType)
-                request.addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url) ?: "")
-                request.addRequestHeader("User-Agent", userAgent)
-                request.setTitle(fileName)
-                request.setDescription("正在下载…")
-                request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                dm.enqueue(request)
-                Toast.makeText(this, "已开始下载，点“下载列表”查看", Toast.LENGTH_LONG).show()
-            } catch (_: Exception) {
-                Toast.makeText(this, "下载失败", Toast.LENGTH_SHORT).show()
-            }
+            }.start()
         }
 
         // 每次启动都重新加载首页：重启自动刷新，不恢复旧页面
         webView.loadUrl(GeneratedConfig.START_URL)
         // 再去总后台拉远程配置：有更新就换目标网址和侧边栏，拉不到就保持默认
         fetchRemoteConfig()
+    }
+
+    // 下载前先问链接真正的文件名：QQ 群文件链接本身不带文件名，
+    // 先跟跳转走（最多 5 次），看返回头里的 Content-Disposition，
+    // 再看最终地址最后一段，最后才用页面标题兜底。问不到就按原来的办法猜。
+    private fun resolveDownloadFileName(
+        url: String, contentDisposition: String?, mimeType: String?,
+        pageTitle: String, cookie: String, userAgent: String
+    ): String {
+        try {
+            var current = url
+            var hops = 0
+            while (hops < 5) {
+                hops++
+                val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    requestMethod = "HEAD"
+                    setRequestProperty("User-Agent", userAgent)
+                    if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                }
+                val code = try { conn.responseCode } catch (_: Exception) { -1 }
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (loc.isNullOrEmpty()) break
+                    current = URL(URL(current), loc).toString()
+                    continue
+                }
+                var disp = conn.getHeaderField("Content-Disposition")
+                if (disp == null && (code == 405 || code == 403)) {
+                    // 有些服务器不让 HEAD，改用只取 1 个字节的 GET 再问一次文件名
+                    conn.disconnect()
+                    disp = getDispositionWithRange(current, cookie, userAgent)
+                } else {
+                    conn.disconnect()
+                }
+                fileNameFromDisposition(disp)?.let { return it }
+                fileNameFromUrl(current)?.let { return it }
+                break
+            }
+            fileNameFromUrl(current)?.let { return it }
+        } catch (_: Exception) {
+            // 问不到就走兜底
+        }
+        return fallbackFileName(url, contentDisposition, mimeType, pageTitle)
+    }
+
+    // 只取 1 个字节的 GET：不真的下载，只为读返回头里的文件名
+    private fun getDispositionWithRange(url: String, cookie: String, userAgent: String): String? {
+        return try {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", userAgent)
+                if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
+                setRequestProperty("Range", "bytes=0-0")
+                connectTimeout = 5000
+                readTimeout = 5000
+            }
+            val disp = conn.getHeaderField("Content-Disposition")
+            conn.disconnect()
+            disp
+        } catch (_: Exception) { null }
+    }
+
+    private fun fallbackFileName(url: String, contentDisposition: String?, mimeType: String?, pageTitle: String): String {
+        var fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        // 还是只能猜出 .bin 时，用当前页面标题当文件名（群文件详情页的标题就是文件名，如 1096.apk）
+        if (fileName.endsWith(".bin", ignoreCase = true)) {
+            val title = pageTitle.substringBefore(" (").substringBefore(" （")
+            if (title.matches(Regex("^[^\\\\/:*?\"<>|]{1,100}\\.[A-Za-z0-9]{2,5}$"))) {
+                fileName = title
+            }
+        }
+        return fileName
+    }
+
+    private fun fileNameFromDisposition(disposition: String?): String? {
+        if (disposition.isNullOrBlank()) return null
+        // filename*=UTF-8''xxx 优先（RFC 5987，中文文件名常用这种）
+        val star = Regex("filename\\*\\s*=\\s*(?:UTF-8''|[^']*'')([^;]+)").find(disposition)
+            ?.groupValues?.getOrNull(1)?.trim()?.trim('"')
+        if (!star.isNullOrEmpty()) {
+            return try { URLDecoder.decode(star, "UTF-8") } catch (_: Exception) { star }
+        }
+        val plain = Regex("filename\\s*=\\s*\"?([^\";]+)\"?").find(disposition)
+            ?.groupValues?.getOrNull(1)?.trim()
+        if (!plain.isNullOrEmpty() && plain.matches(Regex("^[^\\\\/:*?\"<>|]{1,100}\\.[A-Za-z0-9]{2,5}$"))) return plain
+        return null
+    }
+
+    private fun fileNameFromUrl(finalUrl: String): String? {
+        return try {
+            val last = URL(finalUrl).path.substringAfterLast('/').substringBefore('?')
+            val decoded = URLDecoder.decode(last, "UTF-8")
+            if (decoded.matches(Regex("^[^\\\\/:*?\"<>|]{1,100}\\.[A-Za-z0-9]{2,5}$"))) decoded else null
+        } catch (_: Exception) { null }
     }
 
     // 上次拿到配置时的 ETag：下次带上它，没改就返回 304，不占接口次数
@@ -594,8 +694,8 @@ class MainActivity : Activity() {
 
 class DownloadsActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
-    private lateinit var adapter: ArrayAdapter<String>
-    private val ids = mutableListOf<Long>()
+    private lateinit var adapter: DownloadAdapter
+    private var items = listOf<DlItem>()
     private val refreshTask = object : Runnable {
         override fun run() {
             loadDownloads()
@@ -603,21 +703,38 @@ class DownloadsActivity : Activity() {
         }
     }
 
+    // 一条下载记录：uri 是原来的下载链接，失败时用来重试
+    private data class DlItem(val id: Long, val name: String, val status: Int, val total: Long, val done: Long, val uri: String?)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val header = TextView(this).apply {
             text = "下载列表"
             textSize = 18f
-            setPadding(32, 32, 32, 16)
+            setPadding(32, 32, 32, 8)
+        }
+        val hint = TextView(this).apply {
+            text = "点“暂停 / 继续”控制下载，点“打开”安装或查看，点“删除”会删掉文件和记录"
+            textSize = 13f
+            setTextColor(Color.DKGRAY)
+            setPadding(32, 0, 32, 16)
         }
         val listView = ListView(this)
-        adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf<String>())
+        val emptyView = TextView(this).apply {
+            text = "暂无下载"
+            textSize = 15f
+            setPadding(32, 32, 32, 32)
+        }
+        adapter = DownloadAdapter()
         listView.adapter = adapter
+        listView.emptyView = emptyView
         listView.setOnItemClickListener { _, _, position, _ ->
-            if (position >= 0 && position < ids.size) openDownload(ids[position])
+            if (position >= 0 && position < items.size) primaryAction(items[position])
         }
         root.addView(header)
+        root.addView(hint)
+        root.addView(emptyView)
         root.addView(listView, LinearLayout.LayoutParams(-1, -1))
         setContentView(root)
     }
@@ -635,37 +752,185 @@ class DownloadsActivity : Activity() {
     private fun loadDownloads() {
         val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val cursor = dm.query(DownloadManager.Query()) ?: return
-        val rows = mutableListOf<String>()
-        val newIds = mutableListOf<Long>()
+        val newItems = mutableListOf<DlItem>()
         val idCol = cursor.getColumnIndex(DownloadManager.COLUMN_ID)
         val titleCol = cursor.getColumnIndex(DownloadManager.COLUMN_TITLE)
         val statusCol = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
         val totalCol = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
         val doneCol = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+        val uriCol = cursor.getColumnIndex(DownloadManager.COLUMN_URI)
         while (cursor.moveToNext()) {
             val id = cursor.getLong(idCol)
             val name = cursor.getString(titleCol) ?: "未命名文件"
             val status = cursor.getInt(statusCol)
             val total = cursor.getLong(totalCol)
             val done = cursor.getLong(doneCol)
-            val state = when (status) {
-                DownloadManager.STATUS_SUCCESSFUL -> "已完成，点此打开"
-                DownloadManager.STATUS_FAILED -> "下载失败"
-                DownloadManager.STATUS_PAUSED -> "已暂停"
-                DownloadManager.STATUS_PENDING -> "等待中"
-                else -> if (total > 0) "下载中 ${done * 100 / total}%" else "下载中"
-            }
-            newIds.add(id)
-            rows.add("$name\n$state")
+            val uri = if (uriCol >= 0) cursor.getString(uriCol) else null
+            newItems.add(DlItem(id, name, status, total, done, uri))
         }
         cursor.close()
-        newIds.reverse()
-        rows.reverse()
-        ids.clear()
-        ids.addAll(newIds)
-        adapter.clear()
-        if (rows.isEmpty()) adapter.add("暂无下载") else adapter.addAll(rows)
-        adapter.notifyDataSetChanged()
+        newItems.reverse()
+        // 内容没变就不刷新列表，避免每秒重建把正在点的按钮打断
+        if (newItems != items) {
+            items = newItems
+            adapter.notifyDataSetChanged()
+        }
+    }
+
+    // 每行两部分：左边名字 + 状态，右边“暂停 / 继续 / 打开 / 重试”和“删除”两个按钮。
+    // 行视图会复用（刷新时只改文字、不换按钮），正在点的按钮不会被每秒的刷新打断。
+    private inner class DownloadAdapter : BaseAdapter() {
+        override fun getCount() = items.size
+        override fun getItem(position: Int) = items[position]
+        override fun getItemId(position: Int) = items[position].id
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val item = items[position]
+            val row: LinearLayout
+            val holder: RowHolder
+            if (convertView == null) {
+                row = LinearLayout(this@DownloadsActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(32, 16, 32, 16)
+                }
+                val texts = LinearLayout(this@DownloadsActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val nameView = TextView(this@DownloadsActivity).apply { textSize = 15f }
+                val stateView = TextView(this@DownloadsActivity).apply {
+                    textSize = 13f
+                    setTextColor(Color.DKGRAY)
+                }
+                texts.addView(nameView)
+                texts.addView(stateView)
+                row.addView(texts)
+                val actionButton = Button(this@DownloadsActivity).apply {
+                    textSize = 12f
+                    minWidth = 0
+                }
+                val deleteButton = Button(this@DownloadsActivity).apply {
+                    text = "删除"
+                    textSize = 12f
+                    minWidth = 0
+                }
+                row.addView(actionButton)
+                row.addView(deleteButton)
+                holder = RowHolder(nameView, stateView, actionButton, deleteButton)
+                row.tag = holder
+            } else {
+                row = convertView as LinearLayout
+                holder = row.tag as RowHolder
+            }
+            holder.nameView.text = item.name
+            holder.stateView.text = stateText(item)
+            holder.actionButton.text = actionText(item)
+            holder.actionButton.setOnClickListener { primaryAction(item) }
+            holder.deleteButton.setOnClickListener { confirmDelete(item) }
+            return row
+        }
+    }
+
+    private class RowHolder(
+        val nameView: TextView,
+        val stateView: TextView,
+        val actionButton: Button,
+        val deleteButton: Button
+    )
+
+    private fun stateText(item: DlItem): String {
+        return when (item.status) {
+            DownloadManager.STATUS_SUCCESSFUL -> "已完成，点此打开"
+            DownloadManager.STATUS_FAILED -> "下载失败，点“重试”重新下载"
+            DownloadManager.STATUS_PAUSED -> "已暂停，点“继续”恢复下载"
+            DownloadManager.STATUS_PENDING -> "等待中"
+            DownloadManager.STATUS_RUNNING -> if (item.total > 0) "下载中 ${item.done * 100 / item.total}%" else "下载中"
+            else -> "下载中"
+        }
+    }
+
+    private fun actionText(item: DlItem): String {
+        return when (item.status) {
+            DownloadManager.STATUS_SUCCESSFUL -> "打开"
+            DownloadManager.STATUS_FAILED -> "重试"
+            DownloadManager.STATUS_PAUSED -> "继续"
+            else -> "暂停"
+        }
+    }
+
+    // 每一行的主操作：下好的就打开，失败就重试，暂停了就继续，正在下就暂停
+    private fun primaryAction(item: DlItem) {
+        when (item.status) {
+            DownloadManager.STATUS_SUCCESSFUL -> openDownload(item.id)
+            DownloadManager.STATUS_FAILED -> retryDownload(item)
+            DownloadManager.STATUS_PAUSED -> resumeDownload(item.id)
+            else -> pauseDownload(item.id)
+        }
+    }
+
+    // 系统下载器没有公开的暂停接口，这里调它内部的暂停 / 继续方法；
+    // 如果这台手机不让调，就提示一声，不会闪退。
+    private fun pauseDownload(id: Long) {
+        try {
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val m = DownloadManager::class.java.getMethod("pauseDownload", LongArray::class.java)
+            m.invoke(dm, longArrayOf(id))
+            Toast.makeText(this, "已暂停", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, "这个下载不支持暂停", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun resumeDownload(id: Long) {
+        try {
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val m = DownloadManager::class.java.getMethod("resumeDownload", LongArray::class.java)
+            m.invoke(dm, longArrayOf(id))
+            Toast.makeText(this, "继续下载", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, "这个下载不支持继续", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun confirmDelete(item: DlItem) {
+        AlertDialog.Builder(this)
+            .setTitle("删除下载")
+            .setMessage("确定删除 ${item.name} 吗？文件和下载记录都会删掉。")
+            .setPositiveButton("删除") { _, _ -> deleteDownload(item) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun deleteDownload(item: DlItem) {
+        try {
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            dm.remove(item.id)
+            Toast.makeText(this, "已删除 ${item.name}", Toast.LENGTH_SHORT).show()
+            loadDownloads()
+        } catch (_: Exception) {
+            Toast.makeText(this, "删除失败", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun retryDownload(item: DlItem) {
+        val url = item.uri
+        if (url.isNullOrEmpty()) {
+            Toast.makeText(this, "找不到原来的下载链接，删掉重新下吧", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            dm.remove(item.id)
+            val request = DownloadManager.Request(Uri.parse(url))
+            request.setTitle(item.name)
+            request.setDescription("正在下载…")
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, item.name)
+            dm.enqueue(request)
+            Toast.makeText(this, "已重新开始下载", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, "重试失败", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun openDownload(id: Long) {
