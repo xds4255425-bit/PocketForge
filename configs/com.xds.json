@@ -3,6 +3,7 @@
   "startUrl": "https://link3.cc/xds520",
   "serviceUrl": "https://qm.qq.com/q/cb5mkKSwfe",
   "dockColor": "#111111",
+  "forceUpdateEnabled": false,
   "sidebar": [
     {
       "title": "首页",
