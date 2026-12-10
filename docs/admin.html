@@ -73,6 +73,9 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 <label>最新安装包地址（应用内强制更新用：每次打包成功后工作流会自动填好，不用手动改）</label>
 <input type="text" id="apk_url" placeholder="https://github.com/…/releases/download/…apk">
 <p><small>旧版应用打开时发现这里的版本号比自己新，就会强制弹出更新：点“立即更新”自动下载安装包，下载完自动弹出安装界面，点“安装”就覆盖安装好，不用再手动发安装包。</small></p>
+<label>强制更新开关（每次改好套壳应用后，旧版打开时要不要弹更新）</label>
+<button id="force_update_btn" class="secondary" type="button">强制更新：已开启</button>
+<p><small>开：旧版每次打开都弹“发现新版本”，点“立即更新”就覆盖安装。关：旧版打开不弹更新，只改网址、侧边栏这些热更新内容时用。点这个按钮切换，改完点下面的“保存配置”才生效，3 秒内同步到应用。</small></p>
 <label>侧边栏跳转窗口（点左上角 ☰ 菜单或从左边缘右滑打开；按住左侧 ⠿ 上下拖动调顺序，拨动开关隐藏/显示窗口，改完点保存配置）</label>
 <div id="sidebar_list"></div>
 <button id="add_row_btn" class="secondary" type="button">＋ 加一个窗口</button>
@@ -103,6 +106,19 @@ function showToast(msg) {
 }
 let currentAppId = "com.xds";
 let currentAppName = "小盗圣官网";
+let forceUpdateEnabled = true;
+function setForceUpdate(v) {
+  forceUpdateEnabled = !!v;
+  const b = $("force_update_btn");
+  b.textContent = forceUpdateEnabled ? "强制更新：已开启" : "强制更新：已关闭";
+  b.style.background = forceUpdateEnabled ? "#166534" : "#eee";
+  b.style.color = forceUpdateEnabled ? "#fff" : "#000";
+}
+$("force_update_btn").onclick = () => {
+  setForceUpdate(!forceUpdateEnabled);
+  showToast(forceUpdateEnabled ? "强制更新已开启，记得点保存配置" : "强制更新已关闭，记得点保存配置");
+};
+setForceUpdate(true);
 const saved = JSON.parse(localStorage.getItem("pocketforge_builder") || "{}");
 for (const k of ["owner","repo"]) { if (saved[k]) $(k).value = saved[k]; }
 if (saved.token) $("token").value = saved.token;
@@ -266,6 +282,7 @@ async function selectApp(id) {
     if (cfg.dockColor) $("dock_color").value = cfg.dockColor;
     if (cfg.latestVersionCode !== undefined && cfg.latestVersionCode !== null) $("latest_version").value = cfg.latestVersionCode;
     if (cfg.apkUrl) $("apk_url").value = cfg.apkUrl;
+    setForceUpdate(cfg.forceUpdateEnabled !== false);
     if (Array.isArray(cfg.sidebar) && cfg.sidebar.length) {
       $("sidebar_list").innerHTML = "";
       cfg.sidebar.forEach(s => addRow(s.title || "", s.url || "", s.enabled !== false));
@@ -287,6 +304,7 @@ $("load_btn").onclick = async () => {
     if (cfg.dockColor) $("dock_color").value = cfg.dockColor;
     if (cfg.latestVersionCode !== undefined && cfg.latestVersionCode !== null) $("latest_version").value = cfg.latestVersionCode;
     if (cfg.apkUrl) $("apk_url").value = cfg.apkUrl;
+    setForceUpdate(cfg.forceUpdateEnabled !== false);
     if (Array.isArray(cfg.sidebar) && cfg.sidebar.length) {
       $("sidebar_list").innerHTML = "";
       cfg.sidebar.forEach(s => addRow(s.title || "", s.url || "", s.enabled !== false));
@@ -324,7 +342,7 @@ $("save_btn").onclick = async () => {
     const apkUrl = $("apk_url").value.trim();
     if (apkUrl && !/^https:\/\//.test(apkUrl)) throw new Error("最新安装包地址必须是 https 开头。");
     saveTokenMaybe();
-    const cfg = { appName: currentAppName, startUrl: startUrl, serviceUrl: serviceUrl, dockColor: $("dock_color").value, sidebar: sidebar };
+    const cfg = { appName: currentAppName, startUrl: startUrl, serviceUrl: serviceUrl, dockColor: $("dock_color").value, forceUpdateEnabled: forceUpdateEnabled, sidebar: sidebar };
     if (latestVersionCode !== null) cfg.latestVersionCode = latestVersionCode;
     if (apkUrl) cfg.apkUrl = apkUrl;
     const content = b64(JSON.stringify(cfg, null, 2) + "\n");
