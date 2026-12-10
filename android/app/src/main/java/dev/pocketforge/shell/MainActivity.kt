@@ -789,8 +789,28 @@ class MainActivity : Activity() {
                     prefs.edit().remove("update_download_id").remove("update_version").apply()
                     updateDownloadId = -1L
                     Toast.makeText(this@MainActivity, "更新完成", Toast.LENGTH_SHORT).show()
+                } else if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                    // 不是失败：系统要弹出“安装”确认界面，等客户点“安装”；
+                    // 之前这里当成失败直接关掉了，所以安装界面一直没弹出来
+                    try {
+                        val confirmIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            intent.getParcelableExtra(PackageInstaller.EXTRA_INTENT, Intent::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            intent.getParcelableExtra(PackageInstaller.EXTRA_INTENT) as? Intent
+                        }
+                        if (confirmIntent != null) {
+                            confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(confirmIntent)
+                        } else {
+                            onUpdateFailed("安装失败")
+                        }
+                    } catch (_: Exception) {
+                        onUpdateFailed("安装失败")
+                    }
                 } else {
-                    onUpdateFailed("安装失败")
+                    val detail = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                    onUpdateFailed(if (detail.isNullOrEmpty()) "安装失败" else "安装失败：$detail")
                 }
             }
         }
