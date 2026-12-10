@@ -102,6 +102,14 @@ class MainActivity : Activity() {
     private var updateWaitingForSettings = false
     private var downloadCompleteReceiver: BroadcastReceiver? = null
     private var installStatusReceiver: BroadcastReceiver? = null
+    // 更新下载进度框：下载时在应用里直接显示进度，下载完不等系统广播就弹安装；
+    // 之前只靠广播触发安装，客户一切后台、划掉应用，广播就没了，只能去下载列表里找包
+    private var updateProgressDialog: AlertDialog? = null
+    private var updateProgressBar: ProgressBar? = null
+    private var updateProgressText: TextView? = null
+    private val updateProgressHandler = Handler(Looper.getMainLooper())
+    private var updateProgressRunnable: Runnable? = null
+    private var updateInstallStarted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -557,7 +565,7 @@ class MainActivity : Activity() {
         try {
             AlertDialog.Builder(this)
                 .setTitle("发现新版本")
-                .setMessage("已发布新版本，请更新后继续使用。点“立即更新”会自动下载安装包，下载完自动弹出安装界面，点“安装”就覆盖安装好，不会丢失数据。")
+                .setMessage("已发布新版本，请更新后继续使用。点“立即更新”会自动下载安装包，下载时请不要退出应用，下载完自动弹出安装界面，点“安装”就覆盖安装好，不会丢失数据。")
                 .setCancelable(false)
                 .setPositiveButton("立即更新") { _, _ ->
                     updateDialogShowing = false
@@ -579,6 +587,7 @@ class MainActivity : Activity() {
     }
 
     private fun startUpdateDownload() {
+        updateInstallStarted = false
         if (!canInstallUnknownApps()) {
             // 第一次要去系统设置里开一次“允许安装未知应用”，这是安卓的规定，之后就不用再开了
             updateWaitingForSettings = true
@@ -609,7 +618,7 @@ class MainActivity : Activity() {
                     if (uri != null) {
                         updateDownloadId = savedId
                         registerUpdateDownloadReceiver()
-                        installUpdateApk(uri)
+                        triggerUpdateInstall(uri)
                         return
                     }
                 }
@@ -627,12 +636,118 @@ class MainActivity : Activity() {
             updateDownloadId = dm.enqueue(request)
             prefs.edit().putLong("update_download_id", updateDownloadId).putInt("update_version", latestVersionCode).apply()
             registerUpdateDownloadReceiver()
-            Toast.makeText(this, "正在下载新版本，下载完自动弹出安装界面", Toast.LENGTH_SHORT).show()
+            showUpdateProgressDialog()
+            startUpdateProgressPoll()
+            Toast.makeText(this, "正在下载新版本，请留在应用里等安装弹出", Toast.LENGTH_SHORT).show()
         } catch (_: Exception) {
             updateDownloadId = -1L
             updatePromptedVersion = -1
             Toast.makeText(this, "下载新版本失败，稍后会再次提醒", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    // 点“立即更新”后在应用里直接显示下载进度，下载完立刻弹安装，不等系统广播
+    private fun showUpdateProgressDialog() {
+        dismissUpdateProgressDialog()
+        try {
+            val layout = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(64, 32, 64, 16)
+            }
+            val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100
+                progress = 0
+                isIndeterminate = true
+            }
+            val text = TextView(this).apply {
+                text = "正在下载新版本，请不要退出应用…"
+                setPadding(0, 24, 0, 0)
+            }
+            layout.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            layout.addView(text, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            updateProgressBar = bar
+            updateProgressText = text
+            updateProgressDialog = AlertDialog.Builder(this)
+                .setTitle("正在下载新版本")
+                .setView(layout)
+                .setCancelable(false)
+                .setNeutralButton("后台下载") { _, _ ->
+                    stopUpdateProgressPoll()
+                    dismissUpdateProgressDialog()
+                    Toast.makeText(this, "下载继续在后台进行，完成后自动弹出安装界面", Toast.LENGTH_SHORT).show()
+                }
+                .show()
+        } catch (_: Exception) {
+            updateProgressDialog = null
+        }
+    }
+
+    // 每 1 秒查一次下载进度：下好了就直接弹安装，失败就提示；不只靠系统广播，
+    // 客户切后台、划掉应用时广播会丢，轮询只要应用还在前台就能接住
+    private fun startUpdateProgressPoll() {
+        stopUpdateProgressPoll()
+        val runnable = object : Runnable {
+            override fun run() {
+                val id = updateDownloadId
+                if (id < 0) {
+                    dismissUpdateProgressDialog()
+                    return
+                }
+                var done = false
+                try {
+                    val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                    dm.query(DownloadManager.Query().setFilterById(id))?.use { c ->
+                        if (c.moveToFirst()) {
+                            val status = c.getInt(c.getColumnIndex(DownloadManager.COLUMN_STATUS))
+                            val downloaded = c.getLong(c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                            val total = c.getLong(c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                            if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                                done = true
+                                val uri = dm.getUriForDownloadedFile(id)
+                                if (uri != null) triggerUpdateInstall(uri) else onUpdateFailed("找不到下载好的安装包")
+                            } else if (status == DownloadManager.STATUS_FAILED) {
+                                done = true
+                                onUpdateFailed("新版本下载失败")
+                            } else {
+                                if (total > 0) {
+                                    val pct = (downloaded * 100 / total).toInt().coerceIn(0, 100)
+                                    updateProgressBar?.isIndeterminate = false
+                                    updateProgressBar?.progress = pct
+                                    updateProgressText?.text = "已下载 $pct%（${"%.1f".format(downloaded / 1048576.0)} MB / ${"%.1f".format(total / 1048576.0)} MB），请不要退出应用…"
+                                }
+                            }
+                        } else {
+                            done = true
+                            onUpdateFailed("新版本下载失败")
+                        }
+                    }
+                } catch (_: Exception) { }
+                if (!done) updateProgressHandler.postDelayed(this, 1000)
+            }
+        }
+        updateProgressRunnable = runnable
+        updateProgressHandler.postDelayed(runnable, 500)
+    }
+
+    private fun stopUpdateProgressPoll() {
+        updateProgressRunnable?.let { updateProgressHandler.removeCallbacks(it) }
+        updateProgressRunnable = null
+    }
+
+    private fun dismissUpdateProgressDialog() {
+        try { updateProgressDialog?.dismiss() } catch (_: Exception) { }
+        updateProgressDialog = null
+        updateProgressBar = null
+        updateProgressText = null
+    }
+
+    // 下载完触发安装（进度轮询和系统广播都走这里，只装一次，不重复弹安装界面）
+    private fun triggerUpdateInstall(uri: Uri) {
+        if (updateInstallStarted) return
+        updateInstallStarted = true
+        dismissUpdateProgressDialog()
+        stopUpdateProgressPoll()
+        installUpdateApk(uri)
     }
 
     private fun registerUpdateDownloadReceiver() {
@@ -648,7 +763,7 @@ class MainActivity : Activity() {
                 } ?: -1
                 if (status == DownloadManager.STATUS_SUCCESSFUL) {
                     val uri = dm.getUriForDownloadedFile(id)
-                    if (uri != null) installUpdateApk(uri) else onUpdateFailed("找不到下载好的安装包")
+                    if (uri != null) triggerUpdateInstall(uri) else onUpdateFailed("找不到下载好的安装包")
                 } else {
                     onUpdateFailed("新版本下载失败")
                 }
@@ -690,6 +805,8 @@ class MainActivity : Activity() {
     }
 
     private fun onUpdateFailed(msg: String) {
+        stopUpdateProgressPoll()
+        dismissUpdateProgressDialog()
         updateDownloadId = -1L
         updatePromptedVersion = -1
         prefs.edit().remove("update_download_id").remove("update_version").apply()
@@ -887,6 +1004,8 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         uploadCallback?.onReceiveValue(null)
         uploadCallback = null
+        stopUpdateProgressPoll()
+        dismissUpdateProgressDialog()
         try { downloadCompleteReceiver?.let { unregisterReceiver(it) } } catch (_: Exception) {}
         try { installStatusReceiver?.let { unregisterReceiver(it) } } catch (_: Exception) {}
         if (::webView.isInitialized) {
