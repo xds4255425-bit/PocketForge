@@ -13,11 +13,12 @@ PocketForge is an open-source, Android-first website-to-APK project. It creates 
 - Android WebView shell with back navigation, loading indicator, safe browsing, no JavaScript bridge, mixed content blocked, and external handling for `mailto:`, `tel:`, and other non-web schemes.
 - URL and package-name validation before build.
 - CI validation tests for input rules.
-- In-app downloads: downloads go through the system DownloadManager, with a "下载列表" page in the app showing progress and opening finished files.
+- In-app downloads: downloads go through the system DownloadManager, with a "下载列表" page in the app showing progress, pause/resume per download, delete, and opening finished files. New downloads are saved under the real file name from the link; finished files of any type (.apk, .mp4, .txt, .pdf, images, …) open directly from the list, and files saved as `.bin` are recognised by their content.
 - File chooser: web pages with a file input can pick files from the device.
-- Draggable "下载列表" button (position is remembered), pull-to-refresh, and reload of the home page on every restart.
+- Draggable floating buttons (position is remembered), a "↻ 刷新" button, and reload of the home page on every restart.
 - Custom app icon: upload `app-icon.png` to the repo root, pass an `icon_url`, or fall back to the website favicon.
-- Hot update and sidebar: the app fetches a remote config (`configs/<package-id>.json`) on every start. Changing the start URL or the sidebar links in the config takes effect after restarting the app, without rebuilding.
+- Hot update and sidebar: the app fetches a remote config (`configs/<package-id>.json`) on every start and every 3 seconds while in the foreground. Changing the start URL, sidebar links, after-sales link, or dock colour in the config takes effect within about 3 seconds, without rebuilding.
+- Forced in-app update: after a successful build the workflow publishes the APK to a GitHub Release and writes `latestVersionCode` (the run number) and `apkUrl` into `configs/<package-id>.json`. When an installed app sees a newer version it shows a non-dismissible update dialog; tapping update downloads the APK and opens the system installer for an overlay install, so nobody has to be sent an APK file by hand.
 - Admin console and builder page (GitHub Pages, `/docs`): `builder.html` builds a new APK from a form with a real icon upload box; `admin.html` manages apps that are already built — edit the start URL and sidebar links, change the icon and rebuild.
 
 ## Phone-only workflow
@@ -43,7 +44,7 @@ Enable GitHub Pages for the repo (Settings → Pages → branch `main`, folder `
 - Builder: `https://<owner>.github.io/PocketForge/builder.html` — fill in the form, upload an icon file, start a build. A classic Personal Access Token with `repo` and `workflow` scopes is needed; it is stored only in the phone browser's localStorage.
 - Admin console: `https://<owner>.github.io/PocketForge/admin.html` — list built apps, edit an app's start URL and sidebar links (takes effect after the app restarts), or upload a new icon and rebuild it.
 
-Note: CI debug builds get a fresh debug signing key per runner, so a newly built APK will not install over the previous one — uninstall the old app first.
+Note: builds use a fixed debug keystore committed in the repo (`android/debug.keystore`), so a newly built APK installs directly over the previous one — no uninstall needed. That keystore is public in the repo, so it must not be used for Play Store or private release signing.
 
 ## Build locally (optional)
 
