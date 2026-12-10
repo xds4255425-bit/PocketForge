@@ -47,6 +47,8 @@ jobs:
           python-version: "3.12"
 
       - name: Validate inputs and generate app configuration
+        env:
+          CONFIG_READ_TOKEN: ${{ secrets.CONFIG_READ_TOKEN }}
         run: |
           python scripts/validate_input.py \
             --url "${{ inputs.website_url }}" \
