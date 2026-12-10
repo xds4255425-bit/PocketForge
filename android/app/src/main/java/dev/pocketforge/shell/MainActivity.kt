@@ -3,21 +3,28 @@ package dev.pocketforge.shell
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.app.PendingIntent
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.content.pm.PackageInstaller
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.MimeTypeMap
 import android.webkit.SafeBrowsingResponse
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -83,6 +90,16 @@ class MainActivity : Activity() {
     private var downLeft = 0
     private var downTop = 0
     private var buttonMoved = false
+    // 应用内强制更新：总后台配置里的 latestVersionCode（最新版本号）和 apkUrl（安装包地址），
+    // 打包成功后工作流会自动写进配置；启动和每 3 秒轮询时都会比一次版本号
+    private var latestVersionCode: Int = 0
+    private var latestApkUrl: String = ""
+    private var updateDialogShowing = false
+    private var updatePromptedVersion = -1
+    private var updateDownloadId: Long = -1L
+    private var updateWaitingForSettings = false
+    private var downloadCompleteReceiver: BroadcastReceiver? = null
+    private var installStatusReceiver: BroadcastReceiver? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -375,111 +392,9 @@ class MainActivity : Activity() {
         webView.loadUrl(GeneratedConfig.START_URL)
         // 再去总后台拉远程配置：有更新就换目标网址和侧边栏，拉不到就保持默认
         fetchRemoteConfig()
-    }
-
-    // 下载前先问链接真正的文件名：QQ 群文件链接本身不带文件名，
-    // 先跟跳转走（最多 5 次），看返回头里的 Content-Disposition，
-    // 再看最终地址最后一段，最后才用页面标题兜底。问不到就按原来的办法猜。
-    private fun resolveDownloadFileName(
-        url: String, contentDisposition: String?, mimeType: String?,
-        pageTitle: String, cookie: String, userAgent: String
-    ): String {
-        try {
-            var current = url
-            var hops = 0
-            while (hops < 5) {
-                hops++
-                val conn = (URL(current).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = false
-                    requestMethod = "HEAD"
-                    setRequestProperty("User-Agent", userAgent)
-                    if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
-                    connectTimeout = 5000
-                    readTimeout = 5000
-                }
-                val code = try { conn.responseCode } catch (_: Exception) { -1 }
-                if (code in 300..399) {
-                    val loc = conn.getHeaderField("Location")
-                    conn.disconnect()
-                    if (loc.isNullOrEmpty()) break
-                    current = URL(URL(current), loc).toString()
-                    continue
-                }
-                var disp = conn.getHeaderField("Content-Disposition")
-                if (disp == null && (code == 405 || code == 403)) {
-                    // 有些服务器不让 HEAD，改用只取 1 个字节的 GET 再问一次文件名
-                    conn.disconnect()
-                    disp = getDispositionWithRange(current, cookie, userAgent)
-                } else {
-                    conn.disconnect()
-                }
-                fileNameFromDisposition(disp)?.let { return it }
-                fileNameFromUrl(current)?.let { return it }
-                break
-            }
-            fileNameFromUrl(current)?.let { return it }
-        } catch (_: Exception) {
-            // 问不到就走兜底
-        }
-        return fallbackFileName(url, contentDisposition, mimeType, pageTitle)
-    }
-
-    // 只取 1 个字节的 GET：不真的下载，只为读返回头里的文件名
-    private fun getDispositionWithRange(url: String, cookie: String, userAgent: String): String? {
-        return try {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                setRequestProperty("User-Agent", userAgent)
-                if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
-                setRequestProperty("Range", "bytes=0-0")
-                connectTimeout = 5000
-                readTimeout = 5000
-            }
-            val disp = conn.getHeaderField("Content-Disposition")
-            conn.disconnect()
-            disp
-        } catch (_: Exception) { null }
-    }
-
-    private fun fallbackFileName(url: String, contentDisposition: String?, mimeType: String?, pageTitle: String): String {
-        var fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-        // 还是只能猜出 .bin 时，用当前页面标题当文件名（群文件详情页的标题就是文件名，如 1096.apk）
-        if (fileName.endsWith(".bin", ignoreCase = true)) {
-            val title = pageTitle.substringBefore(" (").substringBefore(" （")
-            if (title.matches(Regex("^[^\\\\/:*?\"<>|]{1,100}\\.[A-Za-z0-9]{2,5}$"))) {
-                fileName = title
-            } else if (mimeType?.startsWith("video/") == true) {
-                // 视频链接：标题本身就是视频名时，直接补 .mp4（比如标题是“聚会视频”就存成“聚会视频.mp4”）
-                val cleanTitle = title.trim()
-                if (cleanTitle.isNotEmpty() && cleanTitle.length <= 100 &&
-                    !cleanTitle.contains(Regex("[\\\\/:*?\"<>|]"))) {
-                    fileName = "$cleanTitle.mp4"
-                }
-            }
-        }
-        return fileName
-    }
-
-    private fun fileNameFromDisposition(disposition: String?): String? {
-        if (disposition.isNullOrBlank()) return null
-        // filename*=UTF-8''xxx 优先（RFC 5987，中文文件名常用这种）
-        val star = Regex("filename\\*\\s*=\\s*(?:UTF-8''|[^']*'')([^;]+)").find(disposition)
-            ?.groupValues?.getOrNull(1)?.trim()?.trim('"')
-        if (!star.isNullOrEmpty()) {
-            return try { URLDecoder.decode(star, "UTF-8") } catch (_: Exception) { star }
-        }
-        val plain = Regex("filename\\s*=\\s*\"?([^\";]+)\"?").find(disposition)
-            ?.groupValues?.getOrNull(1)?.trim()
-        if (!plain.isNullOrEmpty() && plain.matches(Regex("^[^\\\\/:*?\"<>|]{1,100}\\.[A-Za-z0-9]{2,5}$"))) return plain
-        return null
-    }
-
-    private fun fileNameFromUrl(finalUrl: String): String? {
-        return try {
-            val last = URL(finalUrl).path.substringAfterLast('/').substringBefore('?')
-            val decoded = URLDecoder.decode(last, "UTF-8")
-            if (decoded.matches(Regex("^[^\\\\/:*?\"<>|]{1,100}\\.[A-Za-z0-9]{2,5}$"))) decoded else null
-        } catch (_: Exception) { null }
+        // 应用内强制更新：先注册安装结果监听，再看上次下载好的更新包要不要接着装
+        registerInstallStatusReceiver()
+        resumePendingUpdate()
     }
 
     // 上次拿到配置时的 ETag：下次带上它，没改就返回 304，不占接口次数
@@ -548,6 +463,8 @@ class MainActivity : Activity() {
             }
             if (unchanged || json == null) {
                 fetchingConfig = false
+                // 配置没变也要比一次版本号：上次提醒失败后，下次轮询要能重新弹出来
+                if (unchanged) runOnUiThread { checkForUpdate() }
                 return@Thread
             }
             val cfg = json
@@ -563,6 +480,11 @@ class MainActivity : Activity() {
             if (remoteDockRaw.matches(Regex("^#[0-9A-Fa-f]{6}$"))) {
                 remoteDockColor = remoteDockRaw
             }
+            // 应用内强制更新：最新版本号 latestVersionCode 和安装包地址 apkUrl，
+            // 打包成功后工作流会自动写进配置
+            val remoteLatestCode = cfg.optInt("latestVersionCode", 0)
+            val remoteApkRaw = cfg.optString("apkUrl", "")
+            val remoteApk = if (remoteApkRaw.startsWith("https://")) remoteApkRaw else ""
             val arr = cfg.optJSONArray("sidebar")
             if (arr != null) {
                 val list = mutableListOf<Pair<String, String>>()
@@ -591,9 +513,235 @@ class MainActivity : Activity() {
                     dockColorHex = remoteDockColor
                     applyDockColor(dockColorHex)
                 }
+                latestVersionCode = remoteLatestCode
+                latestApkUrl = remoteApk
+                checkForUpdate()
                 if (reloadStart && startUrl != GeneratedConfig.START_URL) webView.loadUrl(startUrl)
             }
         }.start()
+    }
+
+    // 应用内强制更新：总后台配置里的 latestVersionCode 比当前版本号大，
+    // 并且 apkUrl 能下载时，就弹不能关掉的更新框；点“立即更新”自动下载，
+    // 下载完自动弹出安装界面，点“安装”就覆盖安装好，不用再手动发安装包。
+    // 安卓系统规定：普通应用自己给自己安装，最后那一下“安装”确认绕不过去；
+    // 第一次还要在设置里开一次“允许安装未知应用”，之后就不用再开了。
+    private fun checkForUpdate() {
+        if (isFinishing || isDestroyed) return
+        if (latestVersionCode <= 0 || latestApkUrl.isEmpty()) return
+        val currentCode = try { BuildConfig.VERSION_CODE } catch (_: Exception) { 0 }
+        if (latestVersionCode <= currentCode) return
+        if (updateDownloadId >= 0 || updateDialogShowing) return
+        if (updatePromptedVersion == latestVersionCode) return
+        updatePromptedVersion = latestVersionCode
+        updateDialogShowing = true
+        try {
+            AlertDialog.Builder(this)
+                .setTitle("发现新版本")
+                .setMessage("已发布新版本，请更新后继续使用。点“立即更新”会自动下载安装包，下载完自动弹出安装界面，点“安装”就覆盖安装好，不会丢失数据。")
+                .setCancelable(false)
+                .setPositiveButton("立即更新") { _, _ ->
+                    updateDialogShowing = false
+                    startUpdateDownload()
+                }
+                .show()
+        } catch (_: Exception) {
+            updateDialogShowing = false
+            updatePromptedVersion = -1
+        }
+    }
+
+    // 安卓 8.0 以下没有“允许安装未知应用”这个按应用分的开关，直接当作允许
+    private fun canInstallUnknownApps(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    private fun startUpdateDownload() {
+        if (!canInstallUnknownApps()) {
+            // 第一次要去系统设置里开一次“允许安装未知应用”，这是安卓的规定，之后就不用再开了
+            updateWaitingForSettings = true
+            Toast.makeText(this, "请先允许本应用安装未知应用，回来后自动开始下载", Toast.LENGTH_LONG).show()
+            try {
+                val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+            } catch (_: Exception) {
+                updateWaitingForSettings = false
+                updatePromptedVersion = -1
+                Toast.makeText(this, "打不开设置，请在系统设置里允许本应用安装未知应用", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+        try {
+            val fileName = "update-$latestVersionCode.apk"
+            val request = DownloadManager.Request(Uri.parse(latestApkUrl)).apply {
+                setTitle("正在下载新版本…")
+                setDescription("下载完自动弹出安装界面")
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+            }
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            updateDownloadId = dm.enqueue(request)
+            prefs.edit().putLong("update_download_id", updateDownloadId).putInt("update_version", latestVersionCode).apply()
+            registerUpdateDownloadReceiver()
+            Toast.makeText(this, "正在下载新版本，下载完自动弹出安装界面", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            updateDownloadId = -1L
+            updatePromptedVersion = -1
+            Toast.makeText(this, "下载新版本失败，稍后会再次提醒", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun registerUpdateDownloadReceiver() {
+        if (downloadCompleteReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
+                val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+                if (id != updateDownloadId) return
+                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                val status = dm.query(DownloadManager.Query().setFilterById(id))?.use { c ->
+                    if (c.moveToFirst()) c.getInt(c.getColumnIndex(DownloadManager.COLUMN_STATUS)) else -1
+                } ?: -1
+                if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                    val uri = dm.getUriForDownloadedFile(id)
+                    if (uri != null) installUpdateApk(uri) else onUpdateFailed("找不到下载好的安装包")
+                } else {
+                    onUpdateFailed("新版本下载失败")
+                }
+            }
+        }
+        downloadCompleteReceiver = receiver
+        val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(receiver, filter)
+        }
+    }
+
+    private fun registerInstallStatusReceiver() {
+        if (installStatusReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != "dev.pocketforge.shell.UPDATE_INSTALL_STATUS") return
+                val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)
+                if (status == PackageInstaller.STATUS_SUCCESS) {
+                    prefs.edit().remove("update_download_id").remove("update_version").apply()
+                    updateDownloadId = -1L
+                    Toast.makeText(this@MainActivity, "更新完成", Toast.LENGTH_SHORT).show()
+                } else {
+                    onUpdateFailed("安装失败")
+                }
+            }
+        }
+        installStatusReceiver = receiver
+        val filter = IntentFilter("dev.pocketforge.shell.UPDATE_INSTALL_STATUS")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(receiver, filter)
+        }
+    }
+
+    private fun onUpdateFailed(msg: String) {
+        updateDownloadId = -1L
+        updatePromptedVersion = -1
+        prefs.edit().remove("update_download_id").remove("update_version").apply()
+        Toast.makeText(this, "$msg，稍后会再次提醒更新", Toast.LENGTH_SHORT).show()
+    }
+
+    // 下载好的更新包拿去安装：优先用系统安装会话（不用经过文件选择框），
+    // 会话走不通就改用系统安装界面兜底
+    private fun installUpdateApk(uri: Uri) {
+        Thread {
+            var installed = false
+            try {
+                val installer = packageManager.packageInstaller
+                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                val sessionId = installer.createSession(params)
+                val session = installer.openSession(sessionId)
+                contentResolver.openInputStream(uri)?.use { input ->
+                    val size = try {
+                        contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
+                    } catch (_: Exception) { -1L }
+                    session.openWrite("package", 0, size).use { out ->
+                        input.copyTo(out)
+                        session.fsync(out)
+                    }
+                } ?: throw IllegalStateException("无法读取安装包")
+                val statusIntent = Intent("dev.pocketforge.shell.UPDATE_INSTALL_STATUS").apply {
+                    `package` = packageName
+                }
+                val pi = PendingIntent.getBroadcast(
+                    this, sessionId, statusIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                )
+                session.commit(pi.intentSender)
+                session.close()
+                installed = true
+            } catch (_: Exception) {
+                // 会话安装失败，下面改用系统安装界面
+            }
+            if (!installed) {
+                runOnUiThread {
+                    updateDownloadId = -1L
+                    updatePromptedVersion = -1
+                    installApkByIntent(uri)
+                }
+            }
+        }.start()
+    }
+
+    // 系统安装界面兜底：仍需在安装界面点一次“安装”，这是安卓的规定
+    private fun installApkByIntent(uri: Uri) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            onUpdateFailed("打开安装界面失败")
+        }
+    }
+
+    // 上次下载好的更新包如果还没装（比如中途把应用划掉了），启动时接着安装，不用重新下载
+    private fun resumePendingUpdate() {
+        val id = prefs.getLong("update_download_id", -1L)
+        if (id < 0) return
+        val savedVersion = prefs.getInt("update_version", 0)
+        val currentCode = try { BuildConfig.VERSION_CODE } catch (_: Exception) { 0 }
+        if (savedVersion <= currentCode) {
+            prefs.edit().remove("update_download_id").remove("update_version").apply()
+            return
+        }
+        try {
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val status = dm.query(DownloadManager.Query().setFilterById(id))?.use { c ->
+                if (c.moveToFirst()) c.getInt(c.getColumnIndex(DownloadManager.COLUMN_STATUS)) else -1
+            } ?: -1
+            if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                updateDownloadId = id
+                registerUpdateDownloadReceiver()
+                dm.getUriForDownloadedFile(id)?.let { installUpdateApk(it) }
+            } else if (status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PENDING || status == DownloadManager.STATUS_PAUSED) {
+                updateDownloadId = id
+                registerUpdateDownloadReceiver()
+            } else {
+                prefs.edit().remove("update_download_id").remove("update_version").apply()
+            }
+        } catch (_: Exception) {
+            // 下次轮询会重新提醒更新
+        }
     }
 
     // 回到应用也重新拉一次配置：在总后台改了颜色、侧边栏后，
@@ -603,6 +751,17 @@ class MainActivity : Activity() {
     private var resumedOnce = false
     override fun onResume() {
         super.onResume()
+        // 刚从“允许安装未知应用”的设置页回来：开了就自动开始下载，没开就下次再提醒
+        if (updateWaitingForSettings) {
+            updateWaitingForSettings = false
+            if (canInstallUnknownApps()) {
+                startUpdateDownload()
+            } else {
+                updatePromptedVersion = -1
+                updateDialogShowing = false
+                Toast.makeText(this, "还没允许安装未知应用，更新前需要先在设置里打开", Toast.LENGTH_LONG).show()
+            }
+        }
         if (resumedOnce) {
             fetchRemoteConfig(reloadStart = false)
         }
@@ -691,6 +850,8 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         uploadCallback?.onReceiveValue(null)
         uploadCallback = null
+        try { downloadCompleteReceiver?.let { unregisterReceiver(it) } } catch (_: Exception) {}
+        try { installStatusReceiver?.let { unregisterReceiver(it) } } catch (_: Exception) {}
         if (::webView.isInitialized) {
             webView.stopLoading()
             webView.destroy()
@@ -699,10 +860,167 @@ class MainActivity : Activity() {
     }
 }
 
+// 下载前先问链接真正的文件名：QQ 群文件链接本身不带文件名，
+// 先跟跳转走（最多 5 次），看返回头里的 Content-Disposition，
+// 再看最终地址最后一段，最后才用页面标题兜底。问不到就按原来的办法猜。
+private fun resolveDownloadFileName(
+    url: String, contentDisposition: String?, mimeType: String?,
+    pageTitle: String, cookie: String, userAgent: String
+): String {
+    try {
+        var current = url
+        var hops = 0
+        while (hops < 5) {
+            hops++
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                requestMethod = "HEAD"
+                setRequestProperty("User-Agent", userAgent)
+                if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
+                connectTimeout = 5000
+                readTimeout = 5000
+            }
+            val code = try { conn.responseCode } catch (_: Exception) { -1 }
+            if (code in 300..399) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrEmpty()) break
+                current = URL(URL(current), loc).toString()
+                continue
+            }
+            var disp = conn.getHeaderField("Content-Disposition")
+            if (disp == null && (code == 405 || code == 403)) {
+                // 有些服务器不让 HEAD，改用只取 1 个字节的 GET 再问一次文件名
+                conn.disconnect()
+                disp = getDispositionWithRange(current, cookie, userAgent)
+            } else {
+                conn.disconnect()
+            }
+            fileNameFromDisposition(disp)?.let { return it }
+            fileNameFromUrl(current)?.let { return it }
+            break
+        }
+        fileNameFromUrl(current)?.let { return it }
+    } catch (_: Exception) {
+        // 问不到就走兜底
+    }
+    return fallbackFileName(url, contentDisposition, mimeType, pageTitle)
+}
+
+// 只取 1 个字节的 GET：不真的下载，只为读返回头里的文件名
+private fun getDispositionWithRange(url: String, cookie: String, userAgent: String): String? {
+    return try {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", userAgent)
+            if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
+            setRequestProperty("Range", "bytes=0-0")
+            connectTimeout = 5000
+            readTimeout = 5000
+        }
+        val disp = conn.getHeaderField("Content-Disposition")
+        conn.disconnect()
+        disp
+    } catch (_: Exception) { null }
+}
+
+private fun fallbackFileName(url: String, contentDisposition: String?, mimeType: String?, pageTitle: String): String {
+    var fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+    // 还是只能猜出 .bin 时，用当前页面标题当文件名（群文件详情页的标题就是文件名，如 1096.apk）
+    if (fileName.endsWith(".bin", ignoreCase = true)) {
+        val title = pageTitle.substringBefore(" (").substringBefore(" （")
+        if (title.matches(Regex("^[^\\\\/:*?\"<>|]{1,100}\\.[A-Za-z0-9]{2,5}$"))) {
+            fileName = title
+        } else if (mimeType?.startsWith("video/") == true) {
+            // 视频链接：标题本身就是视频名时，直接补 .mp4（比如标题是“聚会视频”就存成“聚会视频.mp4”）
+            val cleanTitle = title.trim()
+            if (cleanTitle.isNotEmpty() && cleanTitle.length <= 100 &&
+                !cleanTitle.contains(Regex("[\\\\/:*?\"<>|]"))) {
+                fileName = "$cleanTitle.mp4"
+            }
+        }
+    }
+    return fileName
+}
+
+private fun fileNameFromDisposition(disposition: String?): String? {
+    if (disposition.isNullOrBlank()) return null
+    // filename*=UTF-8''xxx 优先（RFC 5987，中文文件名常用这种）
+    val star = Regex("filename\\*\\s*=\\s*(?:UTF-8''|[^']*'')([^;]+)").find(disposition)
+        ?.groupValues?.getOrNull(1)?.trim()?.trim('"')
+    if (!star.isNullOrEmpty()) {
+        return try { URLDecoder.decode(star, "UTF-8") } catch (_: Exception) { star }
+    }
+    val plain = Regex("filename\\s*=\\s*\"?([^\";]+)\"?").find(disposition)
+        ?.groupValues?.getOrNull(1)?.trim()
+    if (!plain.isNullOrEmpty() && plain.matches(Regex("^[^\\\\/:*?\"<>|]{1,100}\\.[A-Za-z0-9]{2,5}$"))) return plain
+    return null
+}
+
+private fun fileNameFromUrl(finalUrl: String): String? {
+    return try {
+        val last = URL(finalUrl).path.substringAfterLast('/').substringBefore('?')
+        val decoded = URLDecoder.decode(last, "UTF-8")
+        if (decoded.matches(Regex("^[^\\\\/:*?\"<>|]{1,100}\\.[A-Za-z0-9]{2,5}$"))) decoded else null
+    } catch (_: Exception) { null }
+}
+
+
+// 下载前问链接真正的文件名、按文件头认真实类型：MainActivity 和 DownloadsActivity 共用，
+// 所以放在类外面。问不到真名时，下载列表至少能按文件头把 .bin 换成对的后缀。
+
+// 按文件头认真实类型：返回（MIME，扩展名）。PK 开头先当安装包认
+// （QQ 群文件下的 .bin 安装包都是这种）；名字是 .zip 的文件走扩展名，不走这里。
+private fun detectKindFromHead(head: ByteArray, n: Int): Pair<String, String>? {
+    if (n >= 4 && head[0] == 0x50.toByte() && head[1] == 0x4B.toByte() && head[2] == 0x03.toByte() && head[3] == 0x04.toByte()) {
+        return "application/vnd.android.package-archive" to "apk"
+    }
+    if (n >= 8 && head[4] == 0x66.toByte() && head[5] == 0x74.toByte() && head[6] == 0x79.toByte() && head[7] == 0x70.toByte()) {
+        return "video/mp4" to "mp4"
+    }
+    if (n >= 4 && head[0] == 0x25.toByte() && head[1] == 0x50.toByte() && head[2] == 0x44.toByte() && head[3] == 0x46.toByte()) {
+        return "application/pdf" to "pdf"
+    }
+    if (n >= 8 && head[0] == 0x89.toByte() && head[1] == 0x50.toByte() && head[2] == 0x4E.toByte() && head[3] == 0x47.toByte()) {
+        return "image/png" to "png"
+    }
+    if (n >= 3 && head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte() && head[2] == 0xFF.toByte()) {
+        return "image/jpeg" to "jpg"
+    }
+    if (n >= 6 && head[0] == 0x47.toByte() && head[1] == 0x49.toByte() && head[2] == 0x46.toByte() && head[3] == 0x38.toByte()) {
+        return "image/gif" to "gif"
+    }
+    if (n >= 12 && head[0] == 0x52.toByte() && head[1] == 0x49.toByte() && head[2] == 0x46.toByte() && head[3] == 0x46.toByte()
+        && head[8] == 0x57.toByte() && head[9] == 0x45.toByte() && head[10] == 0x42.toByte() && head[11] == 0x50.toByte()) {
+        return "image/webp" to "webp"
+    }
+    if (n >= 3 && head[0] == 0x49.toByte() && head[1] == 0x44.toByte() && head[2] == 0x33.toByte()) {
+        return "audio/mpeg" to "mp3"
+    }
+    if (n >= 2 && head[0] == 0x50.toByte() && head[1] == 0x4B.toByte()) {
+        return "application/zip" to "zip"
+    }
+    return null
+}
+
+// 文件头里没有 0 字节、也没有控制字符（除了换行这些），就当纯文本认
+private fun isPlainText(head: ByteArray, n: Int): Boolean {
+    if (n <= 0) return false
+    for (i in 0 until n) {
+        val b = head[i].toInt() and 0xFF
+        if (b == 0) return false
+        if (b < 0x09) return false
+        if (b in 0x0E..0x1F) return false
+    }
+    return true
+}
+
 class DownloadsActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var adapter: DownloadAdapter
     private var items = listOf<DlItem>()
+    private val resolvingIds = mutableSetOf<Long>()
+    private val resolveTriedIds = mutableSetOf<Long>()
     private val refreshTask = object : Runnable {
         override fun run() {
             loadDownloads()
@@ -711,7 +1029,7 @@ class DownloadsActivity : Activity() {
     }
 
     // 一条下载记录：uri 是原来的下载链接，失败时用来重试
-    private data class DlItem(val id: Long, val name: String, val status: Int, val total: Long, val done: Long, val uri: String?)
+    private data class DlItem(val id: Long, val name: String, val status: Int, val total: Long, val done: Long, val uri: String?, val displayName: String)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -760,6 +1078,7 @@ class DownloadsActivity : Activity() {
         val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val cursor = dm.query(DownloadManager.Query()) ?: return
         val newItems = mutableListOf<DlItem>()
+        val namePrefs = getSharedPreferences("pocketforge_download_names", Context.MODE_PRIVATE)
         val idCol = cursor.getColumnIndex(DownloadManager.COLUMN_ID)
         val titleCol = cursor.getColumnIndex(DownloadManager.COLUMN_TITLE)
         val statusCol = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
@@ -769,11 +1088,12 @@ class DownloadsActivity : Activity() {
         while (cursor.moveToNext()) {
             val id = cursor.getLong(idCol)
             val name = cursor.getString(titleCol) ?: "未命名文件"
+            val displayName = namePrefs.getString("dl_$id", null) ?: name
             val status = cursor.getInt(statusCol)
             val total = cursor.getLong(totalCol)
             val done = cursor.getLong(doneCol)
             val uri = if (uriCol >= 0) cursor.getString(uriCol) else null
-            newItems.add(DlItem(id, name, status, total, done, uri))
+            newItems.add(DlItem(id, name, status, total, done, uri, displayName))
         }
         cursor.close()
         newItems.reverse()
@@ -782,6 +1102,7 @@ class DownloadsActivity : Activity() {
             items = newItems
             adapter.notifyDataSetChanged()
         }
+        resolveMissingNames(newItems)
     }
 
     // 每行两部分：左边名字 + 状态，右边“暂停 / 继续 / 打开 / 重试”和“删除”两个按钮。
@@ -829,7 +1150,7 @@ class DownloadsActivity : Activity() {
                 row = convertView as LinearLayout
                 holder = row.tag as RowHolder
             }
-            holder.nameView.text = item.name
+            holder.nameView.text = item.displayName
             holder.stateView.text = stateText(item)
             holder.actionButton.text = actionText(item)
             holder.actionButton.setOnClickListener { primaryAction(item) }
@@ -844,6 +1165,66 @@ class DownloadsActivity : Activity() {
         val actionButton: Button,
         val deleteButton: Button
     )
+
+    // 列表里 .bin 的名字尽量还原成真名：先问原链接（跟着跳转读文件名），
+    // 问不到就认下好的文件头（安装包 / 视频 / 图片 / 文档各有各的记号），
+    // 认出来就记下来，下次打开列表直接显示，不用每次都问。
+    // 已经下好的 .bin 本来就没有真名可问，只能还原出正确的后缀；
+    // 要完整原名就删了重新下一次，新下载的都会直接存真名。
+    private fun resolveMissingNames(list: List<DlItem>) {
+        for (item in list) {
+            if (!item.name.endsWith(".bin", ignoreCase = true)) continue
+            if (item.displayName != item.name) continue
+            if (resolveTriedIds.contains(item.id) || resolvingIds.contains(item.id)) continue
+            resolveTriedIds.add(item.id)
+            resolvingIds.add(item.id)
+            Thread {
+                var resolved: String? = null
+                if (!item.uri.isNullOrEmpty()) {
+                    try {
+                        val guess = resolveDownloadFileName(item.uri, null, null, "", "", "")
+                        if (!guess.endsWith(".bin", ignoreCase = true)) resolved = guess
+                    } catch (_: Exception) {
+                    }
+                }
+                if (resolved == null && item.status == DownloadManager.STATUS_SUCCESSFUL) {
+                    resolved = sniffCompletedName(item)
+                }
+                resolvingIds.remove(item.id)
+                if (resolved != null && resolved != item.name) {
+                    getSharedPreferences("pocketforge_download_names", Context.MODE_PRIVATE)
+                        .edit().putString("dl_${item.id}", resolved).apply()
+                    runOnUiThread { loadDownloads() }
+                }
+            }.start()
+        }
+    }
+
+    // 读下好的文件头，认出真实类型就把 .bin 换成对的后缀（比如 .apk / .mp4 / .pdf / .txt）
+    private fun sniffCompletedName(item: DlItem): String? {
+        return try {
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val uri = dm.getUriForDownloadedFile(item.id) ?: return null
+            var result: String? = null
+            contentResolver.openInputStream(uri)?.use { ins ->
+                val head = ByteArray(4096)
+                val n = ins.read(head)
+                if (n > 0) {
+                    val kind = detectKindFromHead(head, n)
+                    result = if (kind != null) {
+                        item.name.substringBeforeLast('.') + "." + kind.second
+                    } else if (isPlainText(head, n)) {
+                        item.name.substringBeforeLast('.') + ".txt"
+                    } else {
+                        null
+                    }
+                }
+            }
+            result
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     private fun stateText(item: DlItem): String {
         return when (item.status) {
@@ -902,7 +1283,7 @@ class DownloadsActivity : Activity() {
     private fun confirmDelete(item: DlItem) {
         AlertDialog.Builder(this)
             .setTitle("删除下载")
-            .setMessage("确定删除 ${item.name} 吗？文件和下载记录都会删掉。")
+            .setMessage("确定删除 ${item.displayName} 吗？文件和下载记录都会删掉。")
             .setPositiveButton("删除") { _, _ -> deleteDownload(item) }
             .setNegativeButton("取消", null)
             .show()
@@ -912,7 +1293,7 @@ class DownloadsActivity : Activity() {
         try {
             val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             dm.remove(item.id)
-            Toast.makeText(this, "已删除 ${item.name}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "已删除 ${item.displayName}", Toast.LENGTH_SHORT).show()
             loadDownloads()
         } catch (_: Exception) {
             Toast.makeText(this, "删除失败", Toast.LENGTH_SHORT).show()
@@ -947,56 +1328,58 @@ class DownloadsActivity : Activity() {
             Toast.makeText(this, "文件不存在或未下载完成", Toast.LENGTH_SHORT).show()
             return
         }
-        // 读文件头 12 个字节认真实类型：APK 本质是 ZIP，开头是 PK\x03\x04；
-        // MP4 视频第 5-8 个字节是 "ftyp"。QQ 群文件下载下来常被存成 .bin，
-        // 系统认不出是安装包 / 视频，就会用二进制查看器打开（黑屏转圈）
-        val (isZip, isMp4) = try {
-            contentResolver.openInputStream(uri)?.use { ins ->
-                val head = ByteArray(12)
-                val n = ins.read(head)
-                val zip = n >= 4 && head[0] == 0x50.toByte() && head[1] == 0x4B.toByte() &&
-                    head[2] == 0x03.toByte() && head[3] == 0x04.toByte()
-                val mp4 = n >= 8 && head[4] == 0x66.toByte() && head[5] == 0x74.toByte() &&
-                    head[6] == 0x79.toByte() && head[7] == 0x70.toByte()
-                zip to mp4
-            } ?: (false to false)
-        } catch (_: Exception) { false to false }
-        if (isZip || isMp4) {
-            val name = try {
-                dm.query(DownloadManager.Query().setFilterById(id))?.use { c ->
-                    if (c.moveToFirst()) c.getString(c.getColumnIndex(DownloadManager.COLUMN_TITLE)) else null
-                }
-            } catch (_: Exception) { null }
-            if (isZip) {
-                if (name != null && name.endsWith(".apk", ignoreCase = true)) {
-                    openApk(uri)
-                } else {
-                    // 名字是 .bin 之类的：复制一份改名 .apk 再装，装完删掉临时文件
-                    prepareAndInstallApk(uri, name ?: "download")
-                }
-            } else {
-                if (name != null && name.endsWith(".mp4", ignoreCase = true)) {
-                    openVideo(uri)
-                } else {
-                    // 名字是 .bin 之类的：复制一份改名 .mp4 再用播放器打开
-                    prepareAndOpenVideo(uri, name ?: "download")
-                }
+        val name = try {
+            dm.query(DownloadManager.Query().setFilterById(id))?.use { c ->
+                if (c.moveToFirst()) c.getString(c.getColumnIndex(DownloadManager.COLUMN_TITLE)) else null
             }
+        } catch (_: Exception) { null } ?: "download"
+        // 先读文件头认真实类型，再看名字后缀：两者结合才不会被 .bin 骗。
+        // QQ 群文件下载下来常被存成 .bin，系统认不出是安装包 / 视频 / 文档，
+        // 就会用二进制查看器打开（黑屏转圈）
+        val (head, n) = try {
+            contentResolver.openInputStream(uri)?.use { ins ->
+                val b = ByteArray(4096)
+                val read = ins.read(b)
+                b to read
+            } ?: (ByteArray(0) to -1)
+        } catch (_: Exception) { ByteArray(0) to -1 }
+        val lowerName = name.lowercase()
+        val kind = if (n > 0) detectKindFromHead(head, n) else null
+        // 安装包：名字是 .apk，或名字是 .bin 但文件头是 PK（QQ 群文件下成的 .bin 安装包）
+        if (lowerName.endsWith(".apk") || (kind?.second == "apk" && !lowerName.endsWith(".zip"))) {
+            if (lowerName.endsWith(".apk")) openApk(uri) else prepareAndInstallApk(uri, name)
             return
         }
-        val mime = dm.getMimeTypeForDownloadedFile(id) ?: "*/*"
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mime)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // 视频：名字是 .mp4，或文件头是 ftyp
+        if (lowerName.endsWith(".mp4") || kind?.second == "mp4") {
+            if (lowerName.endsWith(".mp4")) openVideo(uri) else prepareAndOpenVideo(uri, name)
+            return
         }
-        try {
-            // 下载好点开时不直接指定打开方式，弹出系统选择框，让用户自选浏览器或应用打开
-            val chooser = Intent.createChooser(intent, "选择打开方式")
-            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            startActivity(chooser)
-        } catch (_: Exception) {
-            Toast.makeText(this, "无法打开此文件", Toast.LENGTH_SHORT).show()
+        // 其他类型：先看名字后缀认 MIME（.txt / .pdf / .jpg / .mp3 这些都行），
+        // .bin 或认不出的后缀再看文件头
+        val ext = name.substringAfterLast('.', "")
+        var mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.lowercase())
+        var openExt = ext
+        if (mime == null || lowerName.endsWith(".bin")) {
+            if (kind != null) {
+                mime = kind.first
+                openExt = kind.second
+            } else if (n > 0 && isPlainText(head, n)) {
+                mime = "text/plain"
+                openExt = "txt"
+            }
+        }
+        if (mime == null) {
+            // 实在认不出：按原来的办法直接交给系统选应用打开
+            openWithChooser(uri, "*/*")
+            return
+        }
+        // 名字后缀和真实类型对不上（比如 .bin 里是 txt / pdf）：复制一份改成对的后缀再打开，
+        // 这样手机上的查看器才能认出来，不会再进二进制查看器黑屏
+        if (lowerName.endsWith(".bin") || !lowerName.endsWith(".$openExt")) {
+            prepareAndOpenGeneric(uri, name, mime, openExt)
+        } else {
+            openWithChooser(uri, mime)
         }
     }
 
@@ -1066,5 +1449,39 @@ class DownloadsActivity : Activity() {
                 runOnUiThread { Toast.makeText(this, "准备安装包失败", Toast.LENGTH_SHORT).show() }
             }
         }.start()
+    }
+
+    private fun prepareAndOpenGeneric(uri: Uri, baseName: String, mime: String, ext: String) {
+        Toast.makeText(this, "正在准备打开…", Toast.LENGTH_SHORT).show()
+        Thread {
+            try {
+                val safeName = baseName.substringBeforeLast('.')
+                    .replace(Regex("[\\\\/:*?\"<>|]"), "_").ifEmpty { "download" }
+                val outFile = File(cacheDir, "$safeName.$ext")
+                contentResolver.openInputStream(uri)?.use { ins ->
+                    FileOutputStream(outFile).use { outs -> ins.copyTo(outs) }
+                } ?: throw IllegalStateException("无法读取文件")
+                val fileUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", outFile)
+                runOnUiThread { openWithChooser(fileUri, mime) }
+            } catch (_: Exception) {
+                runOnUiThread { Toast.makeText(this, "准备文件失败", Toast.LENGTH_SHORT).show() }
+            }
+        }.start()
+    }
+
+    // 通用打开：像浏览器下载管理一样，弹出系统选择框，让用户自选应用打开
+    private fun openWithChooser(uri: Uri, mime: String) {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            val chooser = Intent.createChooser(intent, "选择打开方式")
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(chooser)
+        } catch (_: Exception) {
+            Toast.makeText(this, "无法打开此文件", Toast.LENGTH_SHORT).show()
+        }
     }
 }
