@@ -448,6 +448,13 @@ class MainActivity : Activity() {
             val title = pageTitle.substringBefore(" (").substringBefore(" （")
             if (title.matches(Regex("^[^\\\\/:*?\"<>|]{1,100}\\.[A-Za-z0-9]{2,5}$"))) {
                 fileName = title
+            } else if (mimeType?.startsWith("video/") == true) {
+                // 视频链接：标题本身就是视频名时，直接补 .mp4（比如标题是“聚会视频”就存成“聚会视频.mp4”）
+                val cleanTitle = title.trim()
+                if (cleanTitle.isNotEmpty() && cleanTitle.length <= 100 &&
+                    !cleanTitle.contains(Regex("[\\\\/:*?\"<>|]"))) {
+                    fileName = "$cleanTitle.mp4"
+                }
             }
         }
         return fileName
@@ -940,26 +947,40 @@ class DownloadsActivity : Activity() {
             Toast.makeText(this, "文件不存在或未下载完成", Toast.LENGTH_SHORT).show()
             return
         }
-        // 读文件头 4 个字节：APK 本质是 ZIP，开头是 PK\x03\x04；
-        // QQ 群文件下载下来常被存成 .bin，系统认不出是安装包，就会用二进制查看器打开（黑屏转圈）
-        val isZip = try {
+        // 读文件头 12 个字节认真实类型：APK 本质是 ZIP，开头是 PK\x03\x04；
+        // MP4 视频第 5-8 个字节是 "ftyp"。QQ 群文件下载下来常被存成 .bin，
+        // 系统认不出是安装包 / 视频，就会用二进制查看器打开（黑屏转圈）
+        val (isZip, isMp4) = try {
             contentResolver.openInputStream(uri)?.use { ins ->
-                val head = ByteArray(4)
-                ins.read(head) == 4 && head[0] == 0x50.toByte() && head[1] == 0x4B.toByte() &&
+                val head = ByteArray(12)
+                val n = ins.read(head)
+                val zip = n >= 4 && head[0] == 0x50.toByte() && head[1] == 0x4B.toByte() &&
                     head[2] == 0x03.toByte() && head[3] == 0x04.toByte()
-            } ?: false
-        } catch (_: Exception) { false }
-        if (isZip) {
+                val mp4 = n >= 8 && head[4] == 0x66.toByte() && head[5] == 0x74.toByte() &&
+                    head[6] == 0x79.toByte() && head[7] == 0x70.toByte()
+                zip to mp4
+            } ?: (false to false)
+        } catch (_: Exception) { false to false }
+        if (isZip || isMp4) {
             val name = try {
                 dm.query(DownloadManager.Query().setFilterById(id))?.use { c ->
                     if (c.moveToFirst()) c.getString(c.getColumnIndex(DownloadManager.COLUMN_TITLE)) else null
                 }
             } catch (_: Exception) { null }
-            if (name != null && name.endsWith(".apk", ignoreCase = true)) {
-                openApk(uri)
+            if (isZip) {
+                if (name != null && name.endsWith(".apk", ignoreCase = true)) {
+                    openApk(uri)
+                } else {
+                    // 名字是 .bin 之类的：复制一份改名 .apk 再装，装完删掉临时文件
+                    prepareAndInstallApk(uri, name ?: "download")
+                }
             } else {
-                // 名字是 .bin 之类的：复制一份改名 .apk 再装，装完删掉临时文件
-                prepareAndInstallApk(uri, name ?: "download")
+                if (name != null && name.endsWith(".mp4", ignoreCase = true)) {
+                    openVideo(uri)
+                } else {
+                    // 名字是 .bin 之类的：复制一份改名 .mp4 再用播放器打开
+                    prepareAndOpenVideo(uri, name ?: "download")
+                }
             }
             return
         }
@@ -993,6 +1014,40 @@ class DownloadsActivity : Activity() {
         } catch (_: Exception) {
             Toast.makeText(this, "无法打开安装包", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun openVideo(uri: Uri) {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "video/mp4")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            // 视频也弹出系统选择框，让用户自选播放器
+            val chooser = Intent.createChooser(intent, "选择播放器")
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(chooser)
+        } catch (_: Exception) {
+            Toast.makeText(this, "无法打开视频", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun prepareAndOpenVideo(uri: Uri, baseName: String) {
+        Toast.makeText(this, "正在准备播放…", Toast.LENGTH_SHORT).show()
+        Thread {
+            try {
+                val safeName = baseName.substringBeforeLast('.')
+                    .replace(Regex("[\\\\/:*?\"<>|]"), "_").ifEmpty { "download" }
+                val outFile = File(cacheDir, "$safeName.mp4")
+                contentResolver.openInputStream(uri)?.use { ins ->
+                    FileOutputStream(outFile).use { outs -> ins.copyTo(outs) }
+                } ?: throw IllegalStateException("无法读取文件")
+                val videoUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", outFile)
+                runOnUiThread { openVideo(videoUri) }
+            } catch (_: Exception) {
+                runOnUiThread { Toast.makeText(this, "准备视频失败", Toast.LENGTH_SHORT).show() }
+            }
+        }.start()
     }
 
     private fun prepareAndInstallApk(uri: Uri, baseName: String) {
