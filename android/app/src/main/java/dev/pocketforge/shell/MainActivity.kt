@@ -115,10 +115,11 @@ class MainActivity : Activity() {
     // 品牌启动屏 + 离线页：冷启动先盖一层品牌屏，网络失败时盖离线页，悬浮按钮组一直在最上层可点
     private var splashView: LinearLayout? = null
     private var offlineView: LinearLayout? = null
+    private var offlineChooseButton: Button? = null
     private var splashHidden = false
     private var lastLoadFailed = false
-    // 打不开时自动跳的备用地址 fallbackUrl：默认是购卡店铺，总后台可以改；
-    // 首页打不开（报错、5xx、10 秒没加载完）时就跳这里，不用一直转圈
+    // 打不开时可选的备用地址 fallbackUrl：默认是购卡店铺，总后台可以改；
+    // 首页打不开（报错、5xx、10 秒没加载完）时弹选择框，让用户自选一个短链内的链接打开
     private var fallbackUrl: String = "https://kw.ovim.cn/shop/xds"
     // 当前首页地址（打包时的默认或总后台改的）：只有首页打不开才跳备用地址，
     // 侧边栏、售后这些页面打不开不跳，免得用户正看的页面被换掉
@@ -328,8 +329,8 @@ class MainActivity : Activity() {
                 lastLoadFailed = false
                 hideOffline()
                 progress.visibility = View.VISIBLE
-                // 换到备用地址的那次加载不重置标记，不然备用地址失败又会再跳一次、死循环；
-                // 其他页面重新加载时才重置，下次打不开还能再跳
+                // 选了备用地址的那次加载不重置标记，不然备用地址失败又会再弹一次选择框、死循环；
+                // 其他页面重新加载时才重置，下次打不开还能再选
                 if (url != fallbackUrl) fallbackTried = false
                 startLoadWatchdog()
             }
@@ -1186,6 +1187,20 @@ class MainActivity : Activity() {
             }
         }
         layout.addView(retryButton)
+        val chooseButton = Button(this).apply {
+            text = "换个链接"
+            textSize = 15f
+            minWidth = 0
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                topMargin = (16 * density).toInt()
+            }
+            setOnClickListener {
+                hideOffline()
+                showFallbackChooser()
+            }
+        }
+        offlineChooseButton = chooseButton
+        layout.addView(chooseButton)
         return layout
     }
 
@@ -1212,6 +1227,8 @@ class MainActivity : Activity() {
 
     private fun showOffline() {
         hideSplash()
+        // 没得选（备用地址为空、侧边栏只剩首页）时就不显示“换个链接”
+        offlineChooseButton?.visibility = if (fallbackLinkChoices().isNotEmpty()) View.VISIBLE else View.GONE
         offlineView?.visibility = View.VISIBLE
     }
 
@@ -1219,22 +1236,62 @@ class MainActivity : Activity() {
         offlineView?.visibility = View.GONE
     }
 
-    // 首页打不开时跳备用地址：报错、5xx、10 秒没加载完都走这里；
-    // 备用地址本身也打不开、或者失败的不是首页，就盖离线页
+    // 短链内的链接（供打不开时自选）：备用地址（默认购卡店铺）+ 侧边栏的群链接；
+    // 首页本身不算在内，选它就是重新加载那个打不开的页面
+    private fun fallbackLinkChoices(): List<Pair<String, String>> {
+        val choices = mutableListOf<Pair<String, String>>()
+        if (fallbackUrl.isNotEmpty() && fallbackUrl != currentStartUrl) {
+            val title = if (fallbackUrl.contains("kw.ovim.cn/shop")) "购卡店铺" else fallbackUrl
+            choices.add(title to fallbackUrl)
+        }
+        for (i in sidebarTitles.indices) {
+            if (i < sidebarUrls.size) {
+                val title = sidebarTitles[i]
+                val url = sidebarUrls[i]
+                if (url.isNotEmpty() && url != currentStartUrl) choices.add(title to url)
+            }
+        }
+        return choices
+    }
+
+    // 首页打不开时弹选择框：让用户自选一个短链内的链接打开；
+    // 没得选就返回 false，外面接着盖离线页
+    private fun showFallbackChooser(): Boolean {
+        val choices = fallbackLinkChoices()
+        if (choices.isEmpty()) return false
+        val titles = choices.map { it.first }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("短链打不开")
+            .setMessage("选一个链接打开：")
+            .setItems(titles) { _, which ->
+                hideOffline()
+                webView.loadUrl(choices[which].second)
+            }
+            .setNeutralButton("重新加载") { _, _ ->
+                hideOffline()
+                webView.loadUrl(currentStartUrl)
+            }
+            .setNegativeButton("取消") { _, _ -> showOffline() }
+            .setOnCancelListener { showOffline() }
+            .show()
+        return true
+    }
+
+    // 首页打不开时弹选择框（报错、5xx、10 秒没加载完都走这里）；
+    // 失败的不是首页、或者已经弹过一次，就盖离线页
     private fun handleMainFrameLoadFailed(failedUrl: String) {
         progress.visibility = View.GONE
         lastLoadFailed = true
         hideSplash()
         cancelLoadWatchdog()
-        if (!fallbackTried && fallbackUrl.isNotEmpty() && failedUrl == currentStartUrl && failedUrl != fallbackUrl) {
+        if (!fallbackTried && failedUrl == currentStartUrl && failedUrl != fallbackUrl) {
             fallbackTried = true
-            webView.loadUrl(fallbackUrl)
-            return
+            if (showFallbackChooser()) return
         }
         showOffline()
     }
 
-    // 加载看门狗：10 秒还没加载完就当打不开，跳备用地址或离线页；
+    // 加载看门狗：10 秒还没加载完就当打不开，弹选择框或离线页；
     // 页面正常加载完、报错、5xx 时都会取消它
     private fun startLoadWatchdog() {
         cancelLoadWatchdog()
