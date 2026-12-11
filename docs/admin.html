@@ -7,7 +7,7 @@
 <style>
 body{font-family:system-ui,sans-serif;max-width:560px;margin:0 auto;padding:16px;line-height:1.6}
 label{display:block;margin:12px 0 4px;font-weight:bold}
-input[type=text],input[type=password],select{width:100%;padding:10px;box-sizing:border-box;font-size:16px}
+input[type=text],select{width:100%;padding:10px;box-sizing:border-box;font-size:16px}
 button{width:100%;padding:12px;font-size:17px;margin-top:12px}
 button.secondary{background:#eee;border:1px solid #ccc}
 .row{display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap}
@@ -42,9 +42,7 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 <input type="text" id="owner" value="xds4255425-bit">
 <label>仓库名</label>
 <input type="text" id="repo" value="PocketForge">
-<label>GitHub 令牌 PAT（只存在这台手机浏览器里，不会传给别人；和打包页用同一个保存位置，填过就不用再填）</label>
-<input type="password" id="token" placeholder="粘贴 classic PAT，需要 repo + workflow 权限">
-<label><input type="checkbox" id="remember_token" checked> 记住令牌（存在本机浏览器）</label>
+<p><small>保存配置、上传图标、触发构建都走服务器中继，不用再粘贴令牌；令牌只存在中继那边，浏览器里没有。</small></p>
 <button id="load_btn" class="secondary" type="button">读取当前配置</button>
 
 <h3>应用列表</h3>
@@ -58,6 +56,8 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 <input type="text" id="start_url" value="https://link3.cc/xds520">
 <label>联系售后跳转链接（单独设置，点“联系售后”就去这个地址，不用再靠侧边栏的 QQ售后群）</label>
 <input type="text" id="service_url" placeholder="https://…，例如 QQ 群链接、微信客服链接">
+<label>打不开时跳转的备用地址（首页打不开时自动跳这里，比如短链页打不开就直接跳购卡店铺；留空就是不跳）</label>
+<input type="text" id="fallback_url" placeholder="https://…，例如 https://kw.ovim.cn/shop/xds">
 <label>悬浮按钮颜色（4 个按钮竖着排的那一列，7 种深色，改完保存、3 秒内自动生效）</label>
 <select id="dock_color">
   <option value="#333333">深灰</option>
@@ -95,6 +95,9 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 <div id="toast"></div>
 <p><small>做新应用去 <a href="builder.html">打包页</a>；看构建进度去 <a href="https://github.com/xds4255425-bit/PocketForge/actions">Actions 页</a>。</small></p>
 <script>
+// 服务器中继地址：令牌只存在中继那边，浏览器永远看不到令牌。
+// 部署好 Cloudflare Worker 后，把下面这一处换成真实的 workers.dev 地址。
+const RELAY_URL = "https://pocketforge-relay.REPLACE-ME.workers.dev";
 const $ = id => document.getElementById(id);
 let toastTimer = null;
 function showToast(msg) {
@@ -121,7 +124,8 @@ $("force_update_btn").onclick = () => {
 setForceUpdate(true);
 const saved = JSON.parse(localStorage.getItem("pocketforge_builder") || "{}");
 for (const k of ["owner","repo"]) { if (saved[k]) $(k).value = saved[k]; }
-if (saved.token) $("token").value = saved.token;
+// 旧版存在这里的 PAT 已经不用了，直接清掉，令牌只存在服务器中继里
+if (saved.token) { delete saved.token; localStorage.setItem("pocketforge_builder", JSON.stringify(saved)); }
 
 function addRow(title, url, enabled) {
   const div = document.createElement("div");
@@ -204,25 +208,41 @@ function readSidebar() {
   });
   return items;
 }
-function saveTokenMaybe() {
-  const token = $("token").value.trim();
-  if ($("remember_token").checked && token) {
-    const cur = JSON.parse(localStorage.getItem("pocketforge_builder") || "{}");
-    localStorage.setItem("pocketforge_builder", JSON.stringify({ ...cur, owner: $("owner").value.trim(), repo: $("repo").value.trim(), token }));
-  }
+// 只存用户名和仓库名（不敏感）；令牌不再存浏览器，只存在服务器中继里
+function savePrefs() {
+  localStorage.setItem("pocketforge_builder", JSON.stringify({ owner: $("owner").value.trim(), repo: $("repo").value.trim() }));
 }
-async function gh(path, token, method, body) {
+// 读操作（读配置、列应用、取文件 sha）继续直接读 api.github.com，不需要令牌（公开仓库）。
+// 写操作（保存配置、上传图标、触发构建）改走服务器中继，令牌只存在中继那边。
+async function gh(path) {
   const res = await fetch("https://api.github.com" + path, {
-    method: method || "GET",
     // 一定不走缓存：取到的文件 sha 必须是现在最新的，不然保存时会报 409 冲突
     cache: "no-store",
-    headers: { "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
-    body: body ? JSON.stringify(body) : undefined
+    headers: { "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" }
   });
   const text = await res.text();
   let data = null;
   try { data = JSON.parse(text); } catch (e) {}
   if (!res.ok) throw new Error("GitHub 返回 " + res.status + "：" + (data && data.message ? data.message : text.slice(0, 200)));
+  return data;
+}
+// 写操作走中继：POST /api/dispatch 触发构建，PUT /api/contents/<path> 写文件。
+async function relay(method, path, body) {
+  if (RELAY_URL.indexOf("REPLACE-ME") !== -1) throw new Error("中继还没配置：请把本页顶部的 RELAY_URL 换成部署好的 Worker 地址。");
+  let res;
+  try {
+    res = await fetch(RELAY_URL + path, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined
+    });
+  } catch (e) {
+    throw new Error("连不上中继，请检查本页顶部的 RELAY_URL 是否已换成部署好的 Worker 地址。");
+  }
+  const text = await res.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch (e) {}
+  if (!res.ok) throw new Error("中继返回 " + res.status + "：" + (data && data.error ? data.error : text.slice(0, 200)));
   return data;
 }
 function b64(str) {
@@ -231,10 +251,8 @@ function b64(str) {
 $("list_btn").onclick = async () => {
   const status = $("status");
   try {
-    const token = $("token").value.trim();
-    if (!token) throw new Error("请先粘贴 GitHub 令牌 PAT。");
     status.textContent = "正在读取应用列表…";
-    const items = await gh("/repos/" + $("owner").value.trim() + "/" + $("repo").value.trim() + "/contents/configs?ref=main", token);
+    const items = await gh("/repos/" + $("owner").value.trim() + "/" + $("repo").value.trim() + "/contents/configs?ref=main");
     const apps = items.filter(i => i.type === "file" && i.name.endsWith(".json")).map(i => i.name.slice(0, -5));
     if (!apps.length) throw new Error("configs/ 里还没有应用配置文件。");
     const box = $("app_list");
@@ -279,6 +297,7 @@ async function selectApp(id) {
     if (cfg.startUrl) $("start_url").value = cfg.startUrl;
     if (cfg.serviceUrl) $("service_url").value = cfg.serviceUrl;
     else if (Array.isArray(cfg.sidebar)) { const q = cfg.sidebar.find(s => s.title === "QQ售后群"); if (q && q.url) $("service_url").value = q.url; }
+    $("fallback_url").value = cfg.fallbackUrl || "";
     if (cfg.dockColor) $("dock_color").value = cfg.dockColor;
     if (cfg.latestVersionCode !== undefined && cfg.latestVersionCode !== null) $("latest_version").value = cfg.latestVersionCode;
     if (cfg.apkUrl) $("apk_url").value = cfg.apkUrl;
@@ -301,6 +320,7 @@ $("load_btn").onclick = async () => {
     if (cfg.startUrl) $("start_url").value = cfg.startUrl;
     if (cfg.serviceUrl) $("service_url").value = cfg.serviceUrl;
     else if (Array.isArray(cfg.sidebar)) { const q = cfg.sidebar.find(s => s.title === "QQ售后群"); if (q && q.url) $("service_url").value = q.url; }
+    $("fallback_url").value = cfg.fallbackUrl || "";
     if (cfg.dockColor) $("dock_color").value = cfg.dockColor;
     if (cfg.latestVersionCode !== undefined && cfg.latestVersionCode !== null) $("latest_version").value = cfg.latestVersionCode;
     if (cfg.apkUrl) $("apk_url").value = cfg.apkUrl;
@@ -320,12 +340,12 @@ $("save_btn").onclick = async () => {
   // 保存时把按钮禁用掉，防止连点两次、两次保存互相冲突报 409
   $("save_btn").disabled = true;
   try {
-    const token = $("token").value.trim();
-    if (!token) throw new Error("请先粘贴 GitHub 令牌 PAT。");
     const startUrl = $("start_url").value.trim();
     if (!/^https:\/\//.test(startUrl)) throw new Error("目标网址必须是 https 开头。");
     const serviceUrl = $("service_url").value.trim();
     if (serviceUrl && !/^https?:\/\//.test(serviceUrl)) throw new Error("联系售后链接必须是 http 或 https 开头。");
+    const fallbackUrl = $("fallback_url").value.trim();
+    if (fallbackUrl && !/^https:\/\//.test(fallbackUrl)) throw new Error("备用地址必须是 https 开头。");
     const sidebar = readSidebar();
     if (!sidebar.length) throw new Error("侧边栏至少留一个窗口。");
     if (!sidebar.some(s => s.enabled)) throw new Error("侧边栏至少留一个显示的窗口。");
@@ -341,8 +361,8 @@ $("save_btn").onclick = async () => {
     }
     const apkUrl = $("apk_url").value.trim();
     if (apkUrl && !/^https:\/\//.test(apkUrl)) throw new Error("最新安装包地址必须是 https 开头。");
-    saveTokenMaybe();
-    const cfg = { appName: currentAppName, startUrl: startUrl, serviceUrl: serviceUrl, dockColor: $("dock_color").value, forceUpdateEnabled: forceUpdateEnabled, sidebar: sidebar };
+    savePrefs();
+    const cfg = { appName: currentAppName, startUrl: startUrl, serviceUrl: serviceUrl, fallbackUrl: fallbackUrl, dockColor: $("dock_color").value, forceUpdateEnabled: forceUpdateEnabled, sidebar: sidebar };
     if (latestVersionCode !== null) cfg.latestVersionCode = latestVersionCode;
     if (apkUrl) cfg.apkUrl = apkUrl;
     const content = b64(JSON.stringify(cfg, null, 2) + "\n");
@@ -352,8 +372,8 @@ $("save_btn").onclick = async () => {
     // 万一保存时返回 409（文件刚被别人或上一次保存改过），就重新取最新 sha 再保存一次。
     async function saveWithFreshSha() {
       let sha = undefined;
-      try { const cur = await gh(path + "?ref=main&t=" + Date.now(), token); sha = cur.sha; } catch (e) { /* 文件不存在就新建 */ }
-      await gh(path, token, "PUT", { message: "总后台更新配置 " + currentAppId, content: content, sha: sha, branch: "main" });
+      try { const cur = await gh(path + "?ref=main&t=" + Date.now()); sha = cur.sha; } catch (e) { /* 文件不存在就新建 */ }
+      await relay("PUT", "/api/contents/configs/" + currentAppId + ".json", { message: "总后台更新配置 " + currentAppId, content: content, sha: sha, branch: "main" });
     }
     try {
       await saveWithFreshSha();
@@ -389,22 +409,20 @@ $("rebuild_btn").onclick = async () => {
   const status = $("status");
   try {
     const v = { owner: $("owner").value.trim(), repo: $("repo").value.trim(), website_url: $("start_url").value.trim(), app_name: currentAppName, application_id: currentAppId, version_name: $("version_name").value.trim(), icon_url: "" };
-    const token = $("token").value.trim();
-    if (!token) throw new Error("请先粘贴 GitHub 令牌 PAT。");
     if (!/^https:\/\//.test(v.website_url)) throw new Error("目标网址必须是 https 开头。");
     if (!/^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$/.test(v.version_name)) throw new Error("版本号格式不对，例如 1.0.0。");
     const file = $("icon_file").files[0];
     if (file && file.size > 5 * 1024 * 1024) throw new Error("图标图片超过 5 MB，换一张小一点的。");
-    saveTokenMaybe();
+    savePrefs();
     if (file) {
       status.textContent = "正在上传新图标…";
       const content = await readFileBase64(file);
       let sha = undefined;
-      try { const cur = await gh("/repos/" + v.owner + "/" + v.repo + "/contents/app-icon.png?ref=main", token); sha = cur.sha; } catch (e) {}
-      await gh("/repos/" + v.owner + "/" + v.repo + "/contents/app-icon.png", token, "PUT", { message: "总后台上传新图标 app-icon.png", content: content, sha: sha, branch: "main" });
+      try { const cur = await gh("/repos/" + v.owner + "/" + v.repo + "/contents/app-icon.png?ref=main"); sha = cur.sha; } catch (e) {}
+      await relay("PUT", "/api/contents/app-icon.png", { message: "总后台上传新图标 app-icon.png", content: content, sha: sha, branch: "main" });
     }
     status.textContent = "正在启动构建…";
-    await gh("/repos/" + v.owner + "/" + v.repo + "/actions/workflows/build-apk.yml/dispatches", token, "POST", {
+    await relay("POST", "/api/dispatch", {
       ref: "main",
       inputs: { website_url: v.website_url, app_name: v.app_name, application_id: v.application_id, version_name: v.version_name, icon_url: v.icon_url }
     });
