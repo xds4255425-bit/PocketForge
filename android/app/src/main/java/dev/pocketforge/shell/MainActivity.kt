@@ -121,6 +121,9 @@ class MainActivity : Activity() {
     // 打不开时可选的备用地址 fallbackUrl：默认是购卡店铺，总后台可以改；
     // 首页打不开（报错、5xx、10 秒没加载完）时弹选择框，让用户自选一个短链内的链接打开
     private var fallbackUrl: String = "https://kw.ovim.cn/shop/xds"
+    // 短链内的下载地址 downloadLinks：总后台“下载地址”里配的网盘链接；
+    // 首页打不开时选择框优先显示这些；没配时才显示备用地址 + 侧边栏
+    private var downloadLinks: List<Pair<String, String>> = emptyList()
     // 当前首页地址（打包时的默认或总后台改的）：只有首页打不开才跳备用地址，
     // 侧边栏、售后这些页面打不开不跳，免得用户正看的页面被换掉
     private var currentStartUrl: String = GeneratedConfig.START_URL
@@ -555,6 +558,24 @@ class MainActivity : Activity() {
                 }
                 if (list.isNotEmpty()) items = list
             }
+            // 短链内的下载地址 downloadLinks：总后台配的网盘链接；
+            // 配置里有这个字段（哪怕是空数组）就按它来，没这个字段就保持上一次的
+            var remoteDownloads: List<Pair<String, String>>? = null
+            if (cfg.has("downloadLinks")) {
+                val dlArr = cfg.optJSONArray("downloadLinks")
+                val dlList = mutableListOf<Pair<String, String>>()
+                if (dlArr != null) {
+                    for (i in 0 until dlArr.length()) {
+                        val obj = dlArr.optJSONObject(i) ?: continue
+                        val title = obj.optString("title", "")
+                        val url = obj.optString("url", "")
+                        if (title.isNotEmpty() && (url.startsWith("https://") || url.startsWith("http://"))) {
+                            dlList.add(title to url)
+                        }
+                    }
+                }
+                remoteDownloads = dlList
+            }
             // 老配置没有 serviceUrl 时，兼容用侧边栏“QQ售后群”的链接
             if (remoteService == null && items != null) {
                 val idx = items.indexOfFirst { it.first == "QQ售后群" }
@@ -572,6 +593,7 @@ class MainActivity : Activity() {
                 latestApkUrl = remoteApk
                 forceUpdateEnabled = remoteForceUpdate
                 if (remoteFallback != null) fallbackUrl = remoteFallback
+                if (remoteDownloads != null) downloadLinks = remoteDownloads
                 currentStartUrl = startUrl
                 checkForUpdate()
                 if (reloadStart && startUrl != GeneratedConfig.START_URL) webView.loadUrl(startUrl)
@@ -1236,9 +1258,11 @@ class MainActivity : Activity() {
         offlineView?.visibility = View.GONE
     }
 
-    // 短链内的链接（供打不开时自选）：备用地址（默认购卡店铺）+ 侧边栏的群链接；
+    // 短链打不开时选择框里的链接：优先显示总后台配的下载地址；
+    // 没配下载地址时，才显示备用地址（默认购卡店铺）+ 侧边栏的群链接；
     // 首页本身不算在内，选它就是重新加载那个打不开的页面
     private fun fallbackLinkChoices(): List<Pair<String, String>> {
+        if (downloadLinks.isNotEmpty()) return downloadLinks
         val choices = mutableListOf<Pair<String, String>>()
         if (fallbackUrl.isNotEmpty() && fallbackUrl != currentStartUrl) {
             val title = if (fallbackUrl.contains("kw.ovim.cn/shop")) "购卡店铺" else fallbackUrl
