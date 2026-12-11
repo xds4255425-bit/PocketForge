@@ -117,6 +117,15 @@ class MainActivity : Activity() {
     private var offlineView: LinearLayout? = null
     private var splashHidden = false
     private var lastLoadFailed = false
+    // 打不开时自动跳的备用地址 fallbackUrl：默认是购卡店铺，总后台可以改；
+    // 首页打不开（报错、5xx、10 秒没加载完）时就跳这里，不用一直转圈
+    private var fallbackUrl: String = "https://kw.ovim.cn/shop/xds"
+    // 当前首页地址（打包时的默认或总后台改的）：只有首页打不开才跳备用地址，
+    // 侧边栏、售后这些页面打不开不跳，免得用户正看的页面被换掉
+    private var currentStartUrl: String = GeneratedConfig.START_URL
+    private var fallbackTried = false
+    private val loadWatchdogHandler = Handler(Looper.getMainLooper())
+    private var loadWatchdogRunnable: Runnable? = null
     private val splashHandler = Handler(Looper.getMainLooper())
     private var splashTimeoutRunnable: Runnable? = null
 
@@ -319,10 +328,15 @@ class MainActivity : Activity() {
                 lastLoadFailed = false
                 hideOffline()
                 progress.visibility = View.VISIBLE
+                // 换到备用地址的那次加载不重置标记，不然备用地址失败又会再跳一次、死循环；
+                // 其他页面重新加载时才重置，下次打不开还能再跳
+                if (url != fallbackUrl) fallbackTried = false
+                startLoadWatchdog()
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 progress.visibility = View.GONE
+                cancelLoadWatchdog()
                 hideSplash()
                 // 失败那次加载也会走到这里：有失败标记时离线页要留着，不能藏掉
                 if (!lastLoadFailed) hideOffline()
@@ -330,20 +344,14 @@ class MainActivity : Activity() {
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) {
-                    progress.visibility = View.GONE
-                    lastLoadFailed = true
-                    hideSplash()
-                    showOffline()
+                    handleMainFrameLoadFailed(request.url.toString())
                 }
             }
 
             // 主 frame 的 HTTP 5xx 也算打不开：比如目标站返回 502 时，盖离线页而不是系统报错页
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
                 if (request.isForMainFrame && errorResponse.statusCode >= 500) {
-                    progress.visibility = View.GONE
-                    lastLoadFailed = true
-                    hideSplash()
-                    showOffline()
+                    handleMainFrameLoadFailed(request.url.toString())
                 }
             }
 
@@ -518,6 +526,13 @@ class MainActivity : Activity() {
             if (remoteDockRaw.matches(Regex("^#[0-9A-Fa-f]{6}$"))) {
                 remoteDockColor = remoteDockRaw
             }
+            // 打不开时自动跳的备用地址 fallbackUrl：总后台填了就用填的；
+            // 配置里有这个字段但空着，就是明确不要备用地址；没这个字段就保持默认的购卡店铺
+            var remoteFallback: String? = null
+            if (cfg.has("fallbackUrl")) {
+                val raw = cfg.optString("fallbackUrl", "")
+                remoteFallback = if (raw.startsWith("https://")) raw else ""
+            }
             // 应用内强制更新：最新版本号 latestVersionCode 和安装包地址 apkUrl，
             // 打包成功后工作流会自动写进配置
             val remoteLatestCode = cfg.optInt("latestVersionCode", 0)
@@ -555,6 +570,8 @@ class MainActivity : Activity() {
                 latestVersionCode = remoteLatestCode
                 latestApkUrl = remoteApk
                 forceUpdateEnabled = remoteForceUpdate
+                if (remoteFallback != null) fallbackUrl = remoteFallback
+                currentStartUrl = startUrl
                 checkForUpdate()
                 if (reloadStart && startUrl != GeneratedConfig.START_URL) webView.loadUrl(startUrl)
             }
@@ -1200,6 +1217,36 @@ class MainActivity : Activity() {
 
     private fun hideOffline() {
         offlineView?.visibility = View.GONE
+    }
+
+    // 首页打不开时跳备用地址：报错、5xx、10 秒没加载完都走这里；
+    // 备用地址本身也打不开、或者失败的不是首页，就盖离线页
+    private fun handleMainFrameLoadFailed(failedUrl: String) {
+        progress.visibility = View.GONE
+        lastLoadFailed = true
+        hideSplash()
+        cancelLoadWatchdog()
+        if (!fallbackTried && fallbackUrl.isNotEmpty() && failedUrl == currentStartUrl && failedUrl != fallbackUrl) {
+            fallbackTried = true
+            webView.loadUrl(fallbackUrl)
+            return
+        }
+        showOffline()
+    }
+
+    // 加载看门狗：10 秒还没加载完就当打不开，跳备用地址或离线页；
+    // 页面正常加载完、报错、5xx 时都会取消它
+    private fun startLoadWatchdog() {
+        cancelLoadWatchdog()
+        loadWatchdogRunnable = Runnable {
+            handleMainFrameLoadFailed(webView.url.orEmpty())
+        }
+        loadWatchdogHandler.postDelayed(loadWatchdogRunnable!!, 10000)
+    }
+
+    private fun cancelLoadWatchdog() {
+        loadWatchdogRunnable?.let { loadWatchdogHandler.removeCallbacks(it) }
+        loadWatchdogRunnable = null
     }
 }
 
