@@ -1064,6 +1064,143 @@ class MainActivity : Activity() {
         }
         super.onDestroy()
     }
+
+    // 品牌启动屏：深灰底 + 应用图标 + 应用名 + 转圈 +“正在加载…”
+    // 图标和名字都是运行时取的，主应用和总后台用同一套代码
+    private fun createSplashView(): LinearLayout {
+        val density = resources.displayMetrics.density
+        val iconSize = (96 * density).toInt()
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#333333"))
+        }
+        try {
+            val icon = packageManager.getApplicationIcon(applicationInfo)
+            val iconView = ImageView(this).apply {
+                setImageDrawable(icon)
+                layoutParams = LinearLayout.LayoutParams(iconSize, iconSize)
+            }
+            layout.addView(iconView)
+        } catch (_: Exception) {
+            // 图标取不到就只显示名字，不影响启动
+        }
+        val nameView = TextView(this).apply {
+            text = appDisplayName()
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                topMargin = (24 * density).toInt()
+            }
+        }
+        layout.addView(nameView)
+        val spinner = ProgressBar(this).apply {
+            // 主题是浅色，不染色的话转圈在深灰底上偏暗，改成白色
+            indeterminateTintList = ColorStateList.valueOf(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                topMargin = (32 * density).toInt()
+            }
+        }
+        layout.addView(spinner)
+        val loadingView = TextView(this).apply {
+            text = "正在加载…"
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                topMargin = (16 * density).toInt()
+            }
+        }
+        layout.addView(loadingView)
+        return layout
+    }
+
+    // 离线页：图标 + 应用名 + 白话提示 +“重新加载”按钮
+    private fun createOfflineView(): LinearLayout {
+        val density = resources.displayMetrics.density
+        val iconSize = (96 * density).toInt()
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#333333"))
+            visibility = View.GONE
+        }
+        try {
+            val icon = packageManager.getApplicationIcon(applicationInfo)
+            val iconView = ImageView(this).apply {
+                setImageDrawable(icon)
+                layoutParams = LinearLayout.LayoutParams(iconSize, iconSize)
+            }
+            layout.addView(iconView)
+        } catch (_: Exception) {
+            // 图标取不到就只显示名字和提示，不影响使用
+        }
+        val nameView = TextView(this).apply {
+            text = appDisplayName()
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                topMargin = (24 * density).toInt()
+            }
+        }
+        layout.addView(nameView)
+        val messageView = TextView(this).apply {
+            text = "网络开小差了，页面打不开"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                topMargin = (24 * density).toInt()
+            }
+        }
+        layout.addView(messageView)
+        val retryButton = Button(this).apply {
+            text = "重新加载"
+            textSize = 15f
+            minWidth = 0
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                topMargin = (32 * density).toInt()
+            }
+            setOnClickListener {
+                hideOffline()
+                webView.reload()
+            }
+        }
+        layout.addView(retryButton)
+        return layout
+    }
+
+    // 应用名：打包时 generate_config.py 会写 R.string.app_name；万一取不到就读 Manifest 的 label
+    private fun appDisplayName(): String {
+        return try {
+            getString(R.string.app_name)
+        } catch (_: Exception) {
+            try {
+                packageManager.getApplicationLabel(applicationInfo).toString()
+            } catch (_: Exception) {
+                ""
+            }
+        }
+    }
+
+    // 启动屏只隐藏一次：首次加载完成、6 秒超时、主页面出错时都会调这里
+    private fun hideSplash() {
+        if (splashHidden) return
+        splashHidden = true
+        splashTimeoutRunnable?.let { splashHandler.removeCallbacks(it) }
+        splashView?.visibility = View.GONE
+    }
+
+    private fun showOffline() {
+        hideSplash()
+        offlineView?.visibility = View.VISIBLE
+    }
+
+    private fun hideOffline() {
+        offlineView?.visibility = View.GONE
+    }
 }
 
 // 下载前先问链接真正的文件名：QQ 群文件链接本身不带文件名，
@@ -1729,140 +1866,4 @@ class DownloadsActivity : Activity() {
         }
     }
 
-    // 品牌启动屏：深灰底 + 应用图标 + 应用名 + 转圈 +“正在加载…”
-    // 图标和名字都是运行时取的，主应用和总后台用同一套代码
-    private fun createSplashView(): LinearLayout {
-        val density = resources.displayMetrics.density
-        val iconSize = (96 * density).toInt()
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#333333"))
-        }
-        try {
-            val icon = packageManager.getApplicationIcon(applicationInfo)
-            val iconView = ImageView(this).apply {
-                setImageDrawable(icon)
-                layoutParams = LinearLayout.LayoutParams(iconSize, iconSize)
-            }
-            layout.addView(iconView)
-        } catch (_: Exception) {
-            // 图标取不到就只显示名字，不影响启动
-        }
-        val nameView = TextView(this).apply {
-            text = appDisplayName()
-            textSize = 20f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
-                topMargin = (24 * density).toInt()
-            }
-        }
-        layout.addView(nameView)
-        val spinner = ProgressBar(this).apply {
-            // 主题是浅色，不染色的话转圈在深灰底上偏暗，改成白色
-            indeterminateTintList = ColorStateList.valueOf(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
-                topMargin = (32 * density).toInt()
-            }
-        }
-        layout.addView(spinner)
-        val loadingView = TextView(this).apply {
-            text = "正在加载…"
-            textSize = 14f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
-                topMargin = (16 * density).toInt()
-            }
-        }
-        layout.addView(loadingView)
-        return layout
-    }
-
-    // 离线页：图标 + 应用名 + 白话提示 +“重新加载”按钮
-    private fun createOfflineView(): LinearLayout {
-        val density = resources.displayMetrics.density
-        val iconSize = (96 * density).toInt()
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#333333"))
-            visibility = View.GONE
-        }
-        try {
-            val icon = packageManager.getApplicationIcon(applicationInfo)
-            val iconView = ImageView(this).apply {
-                setImageDrawable(icon)
-                layoutParams = LinearLayout.LayoutParams(iconSize, iconSize)
-            }
-            layout.addView(iconView)
-        } catch (_: Exception) {
-            // 图标取不到就只显示名字和提示，不影响使用
-        }
-        val nameView = TextView(this).apply {
-            text = appDisplayName()
-            textSize = 20f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
-                topMargin = (24 * density).toInt()
-            }
-        }
-        layout.addView(nameView)
-        val messageView = TextView(this).apply {
-            text = "网络开小差了，页面打不开"
-            textSize = 16f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
-                topMargin = (24 * density).toInt()
-            }
-        }
-        layout.addView(messageView)
-        val retryButton = Button(this).apply {
-            text = "重新加载"
-            textSize = 15f
-            minWidth = 0
-            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
-                topMargin = (32 * density).toInt()
-            }
-            setOnClickListener {
-                hideOffline()
-                webView.reload()
-            }
-        }
-        layout.addView(retryButton)
-        return layout
-    }
-
-    // 应用名：打包时 generate_config.py 会写 R.string.app_name；万一取不到就读 Manifest 的 label
-    private fun appDisplayName(): String {
-        return try {
-            getString(R.string.app_name)
-        } catch (_: Exception) {
-            try {
-                packageManager.getApplicationLabel(applicationInfo).toString()
-            } catch (_: Exception) {
-                ""
-            }
-        }
-    }
-
-    // 启动屏只隐藏一次：首次加载完成、6 秒超时、主页面出错时都会调这里
-    private fun hideSplash() {
-        if (splashHidden) return
-        splashHidden = true
-        splashTimeoutRunnable?.let { splashHandler.removeCallbacks(it) }
-        splashView?.visibility = View.GONE
-    }
-
-    private fun showOffline() {
-        hideSplash()
-        offlineView?.visibility = View.VISIBLE
-    }
-
-    private fun hideOffline() {
-        offlineView?.visibility = View.GONE
-    }
 }
