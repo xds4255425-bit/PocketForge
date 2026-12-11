@@ -56,7 +56,7 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 <input type="text" id="start_url" value="https://link3.cc/xds520">
 <label>联系售后跳转链接（单独设置，点“联系售后”就去这个地址，不用再靠侧边栏的 QQ售后群）</label>
 <input type="text" id="service_url" placeholder="https://…，例如 QQ 群链接、微信客服链接">
-<label>打不开时可选的备用地址（首页打不开时弹出选择框，第一个选项就是这里，比如购卡店铺；留空就不出现在选择框里）</label>
+<label>备用地址（下载地址没填时，选择框里才显示这个和侧边栏的群；留空就不显示）</label>
 <input type="text" id="fallback_url" placeholder="https://…，例如 https://kw.ovim.cn/shop/xds">
 <label>悬浮按钮颜色（4 个按钮竖着排的那一列，7 种深色，改完保存、3 秒内自动生效）</label>
 <select id="dock_color">
@@ -79,6 +79,9 @@ h3{margin-top:28px;border-top:1px solid #ddd;padding-top:16px}
 <label>侧边栏跳转窗口（点左上角 ☰ 菜单或从左边缘右滑打开；按住左侧 ⠿ 上下拖动调顺序，拨动开关隐藏/显示窗口，改完点保存配置）</label>
 <div id="sidebar_list"></div>
 <button id="add_row_btn" class="secondary" type="button">＋ 加一个窗口</button>
+<label>下载地址（短链打不开时，选择框里显示这些网盘下载地址，让客户自选一个打开；一行一个，名字和地址都要填，改完点保存配置）</label>
+<div id="download_list"></div>
+<button id="add_dl_btn" class="secondary" type="button">＋ 加一个下载地址</button>
 <button id="save_btn">保存配置（3 秒内自动更新）</button>
 
 <h3>换图标并重新打包</h3>
@@ -208,6 +211,26 @@ function readSidebar() {
   });
   return items;
 }
+function addDownloadRow(title, url) {
+  const div = document.createElement("div");
+  div.className = "row";
+  div.innerHTML = '<input type="text" class="dl_title" placeholder="名字，如 ACE—官方下载地址">'
+    + '<input type="text" class="dl_url" placeholder="https://…">'
+    + '<button type="button" class="del_btn">删</button>';
+  div.querySelector(".dl_title").value = title || "";
+  div.querySelector(".dl_url").value = url || "";
+  div.querySelector(".del_btn").onclick = () => { div.remove(); };
+  $("download_list").appendChild(div);
+}
+function readDownloads() {
+  const items = [];
+  document.querySelectorAll("#download_list .row").forEach(r => {
+    const title = r.querySelector(".dl_title").value.trim();
+    const url = r.querySelector(".dl_url").value.trim();
+    if (title || url) items.push({ title: title, url: url });
+  });
+  return items;
+}
 // 只存用户名和仓库名（不敏感）；令牌不再存浏览器，只存在服务器中继里
 function savePrefs() {
   localStorage.setItem("pocketforge_builder", JSON.stringify({ owner: $("owner").value.trim(), repo: $("repo").value.trim() }));
@@ -306,6 +329,10 @@ async function selectApp(id) {
       $("sidebar_list").innerHTML = "";
       cfg.sidebar.forEach(s => addRow(s.title || "", s.url || "", s.enabled !== false));
     }
+    $("download_list").innerHTML = "";
+    if (Array.isArray(cfg.downloadLinks)) {
+      cfg.downloadLinks.forEach(s => addDownloadRow(s.title || "", s.url || ""));
+    }
     status.textContent = "已切换到 " + currentAppName + "（" + id + "）。改完点“保存配置”，不用重启，3 秒内自动更新。";
   } catch (e) {
     status.textContent = "失败：" + e.message;
@@ -329,12 +356,17 @@ $("load_btn").onclick = async () => {
       $("sidebar_list").innerHTML = "";
       cfg.sidebar.forEach(s => addRow(s.title || "", s.url || "", s.enabled !== false));
     }
+    $("download_list").innerHTML = "";
+    if (Array.isArray(cfg.downloadLinks)) {
+      cfg.downloadLinks.forEach(s => addDownloadRow(s.title || "", s.url || ""));
+    }
     status.textContent = "已读取当前配置。改完点“保存配置”，不用重启，3 秒内自动更新。";
   } catch (e) {
     status.textContent = "失败：" + e.message;
   }
 };
 $("add_row_btn").onclick = () => addRow("", "");
+$("add_dl_btn").onclick = () => addDownloadRow("", "");
 $("save_btn").onclick = async () => {
   const status = $("status");
   // 保存时把按钮禁用掉，防止连点两次、两次保存互相冲突报 409
@@ -353,6 +385,11 @@ $("save_btn").onclick = async () => {
       if (!s.title) throw new Error("每个窗口都要填名字。");
       if (!/^https:\/\//.test(s.url)) throw new Error("窗口“" + s.title + "”的地址必须是 https 开头。");
     }
+    const downloads = readDownloads();
+    for (const s of downloads) {
+      if (!s.title) throw new Error("每个下载地址都要填名字。");
+      if (!/^https:\/\//.test(s.url)) throw new Error("下载地址“" + s.title + "”必须是 https 开头。");
+    }
     const latestRaw = $("latest_version").value.trim();
     let latestVersionCode = null;
     if (latestRaw) {
@@ -362,7 +399,7 @@ $("save_btn").onclick = async () => {
     const apkUrl = $("apk_url").value.trim();
     if (apkUrl && !/^https:\/\//.test(apkUrl)) throw new Error("最新安装包地址必须是 https 开头。");
     savePrefs();
-    const cfg = { appName: currentAppName, startUrl: startUrl, serviceUrl: serviceUrl, fallbackUrl: fallbackUrl, dockColor: $("dock_color").value, forceUpdateEnabled: forceUpdateEnabled, sidebar: sidebar };
+    const cfg = { appName: currentAppName, startUrl: startUrl, serviceUrl: serviceUrl, fallbackUrl: fallbackUrl, dockColor: $("dock_color").value, forceUpdateEnabled: forceUpdateEnabled, sidebar: sidebar, downloadLinks: downloads };
     if (latestVersionCode !== null) cfg.latestVersionCode = latestVersionCode;
     if (apkUrl) cfg.apkUrl = apkUrl;
     const content = b64(JSON.stringify(cfg, null, 2) + "\n");
