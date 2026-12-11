@@ -2,6 +2,7 @@
   "appName": "PocketForge总后台",
   "startUrl": "https://xds4255425-bit.github.io/PocketForge/admin.html",
   "serviceUrl": "https://xds4255425-bit.github.io/PocketForge/admin.html",
+  "fallbackUrl": "",
   "dockColor": "#333333",
   "sidebar": [
     {
