@@ -2,6 +2,7 @@
   "appName": "小盗圣官网",
   "startUrl": "https://link3.cc/xds520",
   "serviceUrl": "https://qm.qq.com/q/cb5mkKSwfe",
+  "fallbackUrl": "https://kw.ovim.cn/shop/xds",
   "dockColor": "#111111",
   "forceUpdateEnabled": true,
   "sidebar": [
