@@ -135,7 +135,7 @@ $("run_btn").onclick = async () => {
     let cfgExists = false;
     try { await gh(cfgPath + "?ref=main"); cfgExists = true; } catch (e) { /* 不存在就新建 */ }
     if (!cfgExists) {
-      const cfg = { appName: v.app_name, startUrl: v.website_url, serviceUrl: v.website_url, fallbackUrl: "", dockColor: "#333333", forceUpdateEnabled: true, latestVersionCode: 0, apkUrl: "", sidebar: [{ title: "首页", url: v.website_url, enabled: true }] };
+      const cfg = { appName: v.app_name, startUrl: v.website_url, serviceUrl: v.website_url, fallbackUrl: "", downloadLinks: [], dockColor: "#333333", forceUpdateEnabled: true, latestVersionCode: 0, apkUrl: "", sidebar: [{ title: "首页", url: v.website_url, enabled: true }] };
       await relay("PUT", "/api/contents/configs/" + v.application_id + ".json", {
         message: "新建应用配置 " + v.application_id,
         content: b64(JSON.stringify(cfg, null, 2) + "\n"),
