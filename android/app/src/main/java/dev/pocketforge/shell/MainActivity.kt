@@ -141,6 +141,7 @@ class MainActivity : Activity() {
         prefs = getSharedPreferences("pocketforge", Context.MODE_PRIVATE)
 
         drawerLayout = DrawerLayout(this)
+        applySystemBarInsets(drawerLayout)
         val contentRoot = FrameLayout(this)
         webView = WebView(this)
         // 不用下拉刷新，只用“↻ 刷新”按钮，避免下拉手势抢网页滚动
@@ -1336,6 +1337,19 @@ class MainActivity : Activity() {
     }
 }
 
+// 安卓 15 以上默认全屏铺满，内容会钻到状态栏下面，页面顶部的搜索/订单查询被状态栏图标挡住；
+// 把状态栏和底部导航栏的高度留出来，内容只在中间显示，和浏览器打开的一样。
+// 顶部留白刷成白色，像浏览器标题栏那一条。老安卓没有全屏铺满，不用处理。
+private fun applySystemBarInsets(root: View) {
+    if (android.os.Build.VERSION.SDK_INT < 35) return
+    root.setBackgroundColor(Color.WHITE)
+    root.setOnApplyWindowInsetsListener { view, insets ->
+        val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
+        view.setPadding(0, bars.top, 0, bars.bottom)
+        insets
+    }
+}
+
 // 下载前先问链接真正的文件名：QQ 群文件链接本身不带文件名，
 // 先跟跳转走（最多 5 次），看返回头里的 Content-Disposition，
 // 再看最终地址最后一段，最后才用页面标题兜底。问不到就按原来的办法猜。
@@ -1509,7 +1523,11 @@ class DownloadsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = Color.WHITE
+        window.navigationBarColor = Color.WHITE
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        applySystemBarInsets(root)
         val header = TextView(this).apply {
             text = "下载列表"
             textSize = 18f
