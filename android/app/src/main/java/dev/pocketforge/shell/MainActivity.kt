@@ -206,8 +206,9 @@ class MainActivity : Activity() {
                 leftMargin = prefs.getInt("dl_btn_x", 0)
                 topMargin = prefs.getInt("dl_btn_y", 0)
             } else {
-                gravity = Gravity.BOTTOM or Gravity.END
-                setMargins(0, 0, 24, 24)
+                // 没拖过时的默认位置：屏幕右侧中间，离右边 24px
+                gravity = Gravity.CENTER_VERTICAL or Gravity.END
+                setMargins(0, 0, 24, 0)
             }
         }
         // 整体拖动：手指按在哪个按钮上，触摸都会先到那个按钮，按钮会把事件吃掉、
@@ -314,6 +315,10 @@ class MainActivity : Activity() {
             setSupportMultipleWindows(false)
             mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
             safeBrowsingEnabled = true
+            // 浏览器标识改成普通手机浏览器的样子：去掉默认标识里的 wv 标记和 Version/4.0，
+            // 不然有些平台（比如乐卡网店铺）认出是套壳内嵌浏览器，会多塞客服/投诉按钮，
+            // 页面和正常浏览器打开的不一样
+            userAgentString = userAgentString.replace("; wv", "").replace("Version/4.0 ", "")
         }
 
         webView.webViewClient = object : WebViewClient() {
