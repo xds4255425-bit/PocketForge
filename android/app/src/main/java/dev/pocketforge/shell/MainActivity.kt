@@ -279,6 +279,24 @@ class MainActivity : Activity() {
         downloadsButton.setOnTouchListener(dockDragListener)
         serviceButton.setOnTouchListener(dockDragListener)
         contentRoot.addView(dock, buttonParams)
+        // 以前拖到的位置可能超出现在的显示区域（比如底部留了导航栏的高度），
+        // 布局后把悬浮栏拉回屏幕内，免得最下面的按钮被切掉一半
+        contentRoot.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val params = dock.layoutParams as? FrameLayout.LayoutParams
+            if (params != null && params.gravity == (Gravity.TOP or Gravity.START) &&
+                contentRoot.width > 0 && dock.width > 0
+            ) {
+                val maxX = (contentRoot.width - dock.width).coerceAtLeast(0)
+                val maxY = (contentRoot.height - dock.height).coerceAtLeast(0)
+                val clampedX = params.leftMargin.coerceIn(0, maxX)
+                val clampedY = params.topMargin.coerceIn(0, maxY)
+                if (clampedX != params.leftMargin || clampedY != params.topMargin) {
+                    params.leftMargin = clampedX
+                    params.topMargin = clampedY
+                    dock.layoutParams = params
+                }
+            }
+        }
 
         // 侧边栏：标题 + 跳转链接列表，内容来自总后台的远程配置
         val sidebarList = ListView(this).apply {
@@ -1343,10 +1361,19 @@ class MainActivity : Activity() {
 private fun applySystemBarInsets(root: View) {
     if (android.os.Build.VERSION.SDK_INT < 35) return
     root.setBackgroundColor(Color.WHITE)
+    // 先按系统尺寸把留白垫上，页面加载时高度就不再变，
+    // 免得网页为了保持位置把顶部一行顶出屏幕（店铺的搜索/订单查询会不见）
+    val res = root.resources
+    fun dimen(name: String): Int {
+        val id = res.getIdentifier(name, "dimen", "android")
+        return if (id > 0) res.getDimensionPixelSize(id) else 0
+    }
+    root.setPadding(0, dimen("status_bar_height"), 0, dimen("navigation_bar_height"))
     root.setOnApplyWindowInsetsListener { view, insets ->
         val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
         view.setPadding(0, bars.top, 0, bars.bottom)
-        insets
+        // 留白已经留了，别再把状态栏高度传给网页，免得网页自己又垫一层
+        android.view.WindowInsets.CONSUMED
     }
 }
 
