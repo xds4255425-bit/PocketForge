@@ -371,6 +371,15 @@ class MainActivity : Activity() {
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                // 付款跳转链接偶尔会绕过 shouldOverrideUrlLoading 直接报错 ERR_UNKNOWN_URL_SCHEME(-10)，
+                // 这类非 http/https 链接交给外部 App 打开，别误判成页面打不开弹离线页
+                val scheme = request.url.scheme
+                if (error.errorCode == ERROR_UNSUPPORTED_SCHEME &&
+                    scheme != "http" && scheme != "https"
+                ) {
+                    openExternal(request.url)
+                    return
+                }
                 if (request.isForMainFrame) {
                     handleMainFrameLoadFailed(request.url.toString())
                 }
@@ -1067,10 +1076,43 @@ class MainActivity : Activity() {
     }
 
     private fun openExternal(uri: Uri) {
+        // 支付宝/微信付款按钮常用 intent:// 或 alipays://、weixin:// 这类链接跳去付款 App。
+        // intent:// 不是普通链接，必须先解析成 Intent 才能启动，直接 ACTION_VIEW 会抛异常，
+        // 表现就是点了付款只弹「此链接无法打开」。
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, uri))
+            val intent = if (uri.scheme == "intent") {
+                Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+            } else {
+                Intent(Intent.ACTION_VIEW, uri)
+            }
+            intent.addCategory(Intent.CATEGORY_BROWSABLE)
+            intent.component = null
+            startActivity(intent)
         } catch (_: Exception) {
-            Toast.makeText(this, "此链接无法打开", Toast.LENGTH_SHORT).show()
+            // intent:// 里可能带 browser_fallback_url：付款 App 没装时退回网页版付款页
+            val fallback = try {
+                if (uri.scheme == "intent") {
+                    Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+                        .getStringExtra("browser_fallback_url")
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            }
+            if (!fallback.isNullOrBlank()) {
+                webView.loadUrl(fallback)
+            } else {
+                val tip = when {
+                    uri.toString().contains("alipay", ignoreCase = true) ->
+                        "打不开支付宝，请确认已安装支付宝"
+                    uri.toString().contains("weixin", ignoreCase = true) ||
+                        uri.toString().contains("wechat", ignoreCase = true) ->
+                        "打不开微信，请确认已安装微信"
+                    else -> "此链接无法打开"
+                }
+                Toast.makeText(this, tip, Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
