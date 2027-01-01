@@ -441,6 +441,45 @@ class MainActivity : Activity() {
         }
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            // 保存二维码这类按钮给的常是 data: 或 blob: 链接（页面现场生成的图片），
+            // 系统下载器只认 http/https，硬塞进去就会弹「下载失败」，要单独解码保存
+            if (url.startsWith("data:")) {
+                saveDataUrlToDownloads(url, contentDisposition, mimeType)
+                return@setDownloadListener
+            }
+            if (url.startsWith("blob:")) {
+                // blob: 只能在页面里读：注入一小段脚本把图片转成 data: 链接拿回来再保存
+                val script = """
+                    (function() {
+                      try {
+                        var xhr = new XMLHttpRequest();
+                        xhr.open('GET', ${org.json.JSONObject.quote(url)}, false);
+                        xhr.responseType = 'arraybuffer';
+                        xhr.send();
+                        var bytes = new Uint8Array(xhr.response);
+                        var bin = '';
+                        for (var i = 0; i < bytes.length; i += 8192) {
+                          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+                        }
+                        var type = xhr.getResponseHeader('Content-Type') || 'image/png';
+                        return 'data:' + type + ';base64,' + btoa(bin);
+                      } catch (e) { return ''; }
+                    })()
+                """.trimIndent()
+                webView.evaluateJavascript(script) { result ->
+                    val dataUrl = try {
+                        org.json.JSONTokener(result).nextValue() as? String ?: ""
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    if (dataUrl.startsWith("data:")) {
+                        saveDataUrlToDownloads(dataUrl, contentDisposition, mimeType)
+                    } else {
+                        Toast.makeText(this, "保存失败，请长按图片保存", Toast.LENGTH_LONG).show()
+                    }
+                }
+                return@setDownloadListener
+            }
             // 先在后台问一遍链接真正的文件名，问到了再开始下，
             // 这样列表里显示的就是链接本身的文件名，不再是哈希.bin
             val pageTitle = webView.title?.trim().orEmpty()
@@ -1073,6 +1112,63 @@ class MainActivity : Activity() {
         sidebarAdapter.clear()
         sidebarAdapter.addAll(items.map { it.first })
         sidebarAdapter.notifyDataSetChanged()
+    }
+
+    // 把 data: 链接（页面现场生成的图片，比如支付二维码）解码存进系统下载文件夹
+    private fun saveDataUrlToDownloads(dataUrl: String, contentDisposition: String?, mimeType: String?) {
+        Thread {
+            try {
+                val comma = dataUrl.indexOf(',')
+                require(comma > 0) { "bad data url" }
+                val header = dataUrl.substring(5, comma)
+                val payload = dataUrl.substring(comma + 1)
+                val mime = header.substringBefore(';').ifBlank { mimeType ?: "image/png" }
+                val bytes = if (header.contains("base64", ignoreCase = true)) {
+                    android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
+                } else {
+                    java.net.URLDecoder.decode(payload, "UTF-8").toByteArray(Charsets.UTF_8)
+                }
+                require(bytes.isNotEmpty() && bytes.size <= 20 * 1024 * 1024) { "bad size" }
+                val ext = when {
+                    mime.contains("png") -> "png"
+                    mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
+                    mime.contains("webp") -> "webp"
+                    mime.contains("gif") -> "gif"
+                    else -> "bin"
+                }
+                val fileName = "二维码-" + System.currentTimeMillis() + "." + ext
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    val values = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName)
+                        put(android.provider.MediaStore.Downloads.MIME_TYPE, mime)
+                        put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val resolver = contentResolver
+                    val itemUri = resolver.insert(
+                        android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+                    ) ?: throw IllegalStateException("insert failed")
+                    resolver.openOutputStream(itemUri)?.use { it.write(bytes) }
+                        ?: throw IllegalStateException("open failed")
+                    values.clear()
+                    values.put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(itemUri, values, null, null)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val dir = android.os.Environment.getExternalStoragePublicDirectory(
+                        android.os.Environment.DIRECTORY_DOWNLOADS
+                    )
+                    dir.mkdirs()
+                    java.io.File(dir, fileName).writeBytes(bytes)
+                }
+                runOnUiThread {
+                    Toast.makeText(this, "已保存到下载文件夹：$fileName", Toast.LENGTH_LONG).show()
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "保存失败，请长按图片保存", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     private fun openExternal(uri: Uri) {
