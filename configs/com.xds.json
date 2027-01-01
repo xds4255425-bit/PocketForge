@@ -4,7 +4,7 @@
   "serviceUrl": "https://qm.qq.com/q/cb5mkKSwfe",
   "fallbackUrl": "https://kw.ovim.cn/shop/xds",
   "dockColor": "#111111",
-  "forceUpdateEnabled": false,
+  "forceUpdateEnabled": true,
   "sidebar": [
     {
       "title": "首页",
